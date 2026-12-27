@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import EventKit
 import TaandCore
 
@@ -26,9 +27,31 @@ final class ClipboardWatcher {
         lastChange = board.changeCount
         let types = (board.types ?? []).map(\.rawValue)
         // Check the markers before reading, so a password is never even read.
-        guard ClipboardHistory.privateTypes.isDisjoint(with: types),
-              let text = board.string(forType: .string) else { return }
-        model.clipboard.add(text, types: types, now: Date())
+        guard ClipboardHistory.privateTypes.isDisjoint(with: types) else { return }
+        if let text = board.string(forType: .string) {
+            model.clipboard.add(text, types: types, now: Date())
+        } else if let data = board.data(forType: .png) ?? board.data(forType: .tiff), let image = NSBitmapImageRep(data: data),
+                  let png = types.contains(NSPasteboard.PasteboardType.png.rawValue) ? data : image.representation(using: .png, properties: [:]) {
+            model.clipboard.add(image: png, named: "Image, \(image.pixelsWide) × \(image.pixelsHigh)", types: types, now: Date())
+        }
+    }
+}
+
+/// Control-Option-T from any app. This older Carbon call is still the public
+/// way to do it without asking for Accessibility access.
+@MainActor
+final class Shortcut {
+    private static var action: () -> Void = {}
+
+    init(_ action: @escaping () -> Void) {
+        Self.action = action
+        var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            MainActor.assumeIsolated { Shortcut.action() }
+            return noErr
+        }, 1, &pressed, nil, nil)
+        var key: EventHotKeyRef?
+        RegisterEventHotKey(UInt32(kVK_ANSI_T), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x7461_6e64, id: 1), GetApplicationEventTarget(), 0, &key)
     }
 }
 
@@ -43,16 +66,22 @@ private func output(of tool: String, _ arguments: [String]) -> Data {
     return out.fileHandleForReading.readDataToEndOfFile()
 }
 
-/// Asks what is playing and how full the batteries are. Only while the panel
-/// is open, so it costs nothing the rest of the time.
+/// Asks what is playing and how full the batteries are while the panel is
+/// open. The rest of the time it only looks for a low battery, every 5 minutes.
 @MainActor
 final class PanelWatcher {
     private let model: AppModel
     private var tasks: [Task<Void, Never>] = []
+    private var alerts = LowBatteryAlerts()
+    private var alertTask: Task<Void, Never>?
 
     init(model: AppModel) {
         self.model = model
         model.music = { [weak self] in self?.send($0) }
+        alertTask = keepAsking(every: 300, { Device.read(power: Self.power(), bluetooth: Data()) }) { [weak self] devices in
+            guard let self, let low = alerts.check(devices).first else { return }
+            model.alert("\(low.name) is down to \(low.percent ?? 0)%.", .batteries)
+        }
     }
 
     func panelChanged(open: Bool) {
@@ -63,12 +92,15 @@ final class PanelWatcher {
                 if model.track != $0 { model.track = $0 }
             },
             keepAsking(every: 30, {
-                Device.read(power: String(decoding: output(of: "/usr/bin/pmset", ["-g", "accps"]), as: UTF8.self),
-                            bluetooth: output(of: "/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"]))
+                Device.read(power: Self.power(), bluetooth: output(of: "/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"]))
             }) { [model] in
                 if model.devices != $0 { model.devices = $0 }
             },
         ]
+    }
+
+    nonisolated private static func power() -> String {
+        String(decoding: output(of: "/usr/bin/pmset", ["-g", "accps"]), as: UTF8.self)
     }
 
     private func keepAsking<T: Sendable>(every seconds: Double, _ ask: @escaping @Sendable () -> T, then use: @escaping @MainActor (T) -> Void) -> Task<Void, Never> {
@@ -111,9 +143,12 @@ final class PanelWatcher {
             return
           }
           const now = $.NSClassFromString('MRNowPlayingRequest')
+          const client = now.localNowPlayingPlayerPath.client
           const get = key => ObjC.unwrap(now.localNowPlayingItem.nowPlayingInfo.valueForKey('kMRMediaRemoteNowPlayingInfo' + key))
           return JSON.stringify({ title: get('Title'), artist: get('Artist'), isPlaying: now.localIsPlaying,
-                                  app: ObjC.unwrap(now.localNowPlayingPlayerPath.client.displayName) })
+                                  duration: get('Duration'), elapsed: get('ElapsedTime'), rate: get('PlaybackRate'),
+                                  measuredAt: get('Timestamp') && get('Timestamp').getTime() / 1000,
+                                  app: ObjC.unwrap(client.displayName), player: ObjC.unwrap(client.bundleIdentifier) })
         }
         """
 }

@@ -71,39 +71,33 @@ struct OpenPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             // The camera hides the middle of this row, so it stays at the edges.
             HStack(spacing: 2) {
-                ForEach(Page.allCases, id: \.self) { page in
-                    Button { model.page = page } label: {
-                        Image(systemName: page.symbol)
-                            .frame(width: 34, height: 22)
-                            .foregroundStyle(model.page == page ? .white : .secondary)
-                            .background(Capsule().fill(.white.opacity(model.page == page ? 0.16 : 0)))
-                            .contentShape(Capsule())
-                    }
-                    .help(page.rawValue)
-                    .accessibilityLabel(page.rawValue)
-                }
+                tab(.copied); tab(.shelf); tab(.batteries)
                 Spacer()
-                Button { NSApplication.shared.terminate(nil) } label: {
-                    Image(systemName: "power").foregroundStyle(.secondary)
-                        .frame(width: 34, height: 22).contentShape(Rectangle())
+                if let focus = model.focus {
+                    Text(timerInterval: Date()...max(Date(), focus.end), countsDown: true)
+                        .font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(.orange)
+                        .multilineTextAlignment(.trailing).frame(width: 44)
                 }
-                .help("Quit Taand")
-                .accessibilityLabel("Quit Taand")
+                tab(.focus); tab(.settings)
             }
             .frame(height: model.notchSize.height)
 
-            HStack(spacing: 8) {
-                // With no meeting to show, the song gets the wider half.
-                MeetingTile(model: model).frame(maxWidth: model.meeting == nil && model.track != nil ? 172 : .infinity)
-                if let track = model.track { MusicTile(model: model, track: track) }
+            if let notice = model.notice {
+                Label(notice, systemImage: "bell.fill").fontWeight(.semibold).lineLimit(1)
+                    .foregroundStyle(.black).padding(.horizontal, 11)
+                    .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.orange))
             }
-            .frame(height: 46)
+            if let track = model.track { SongCard(model: model, track: track) }
+            if let meeting = model.meeting { MeetingRow(model: model, meeting: meeting) }
 
             Group {
                 switch model.page {
                 case .copied: CopiedList(model: model)
                 case .shelf: ShelfRow(model: model, dropping: model.isDropping)
                 case .batteries: BatteryRow(devices: model.devices)
+                case .focus: FocusPage(model: model)
+                case .settings: SettingsPage(model: model)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -114,7 +108,19 @@ struct OpenPanel: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 14)
         .animation(.smooth(duration: 0.2), value: model.page)
-        .animation(.smooth(duration: 0.2), value: model.track)
+        .animation(.smooth(duration: 0.2), value: model.track?.title)
+    }
+
+    private func tab(_ page: Page) -> some View {
+        Button { model.page = page } label: {
+            Image(systemName: page.symbol)
+                .frame(width: 34, height: 22)
+                .opacity(model.page == page ? 1 : 0.5)
+                .background(Capsule().fill(.white.opacity(model.page == page ? 0.16 : 0)))
+                .contentShape(Capsule())
+        }
+        .help(page.rawValue)
+        .accessibilityLabel(page.rawValue)
     }
 }
 
@@ -125,81 +131,194 @@ struct PressStyle: ButtonStyle {
     }
 }
 
-/// A symbol beside two lines of text, on a soft card.
-struct Tile<Trailing: View>: View {
-    var symbol: String?
-    var tint: Color
-    var title: String
-    var detail: String
-    @ViewBuilder var trailing: Trailing
-
-    var body: some View {
-        HStack(spacing: 9) {
-            if let symbol {
-                Image(systemName: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(tint).frame(width: 18)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).fontWeight(.semibold)
-                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
-            }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-            trailing
-        }
-        .padding(.horizontal, 11)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.08)))
-        .contentShape(Rectangle())
-    }
-}
-
-struct MeetingTile: View {
-    var model: AppModel
-
-    var body: some View {
-        if let m = model.meeting {
-            let wait = m.countdown(now: model.now)
-            Tile(symbol: "calendar", tint: .orange, title: m.title, detail: wait == "now" ? "Now" : "In \(wait)") {
-                if let url = m.joinURL {
-                    Button { model.join(url) } label: {
-                        Text("Join").fontWeight(.semibold).foregroundStyle(.black)
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(Capsule().fill(.orange))
-                    }
-                }
-            }
-        } else if model.calendarAccess == .allowed {
-            Tile(symbol: "calendar", tint: .secondary, title: "No meetings", detail: "Next 12 hours") {}
-        } else {
-            Button { model.askForCalendar() } label: {
-                Tile(symbol: "calendar.badge.plus", tint: .orange, title: "Next meeting",
-                     detail: model.calendarAccess == .notAsked ? "Allow calendar" : "Open Settings") {}
-            }
-        }
-    }
-}
-
-struct MusicTile: View {
+/// The player's icon, the song, its controls, and a line for how far in it is.
+/// macOS doesn't hand other apps the album art, so the icon colours the card.
+struct SongCard: View {
     var model: AppModel
     var track: Track
 
     var body: some View {
-        Tile(symbol: nil, tint: .white, title: track.title, detail: track.artist ?? track.app ?? "") {
-            HStack(spacing: 0) {
+        let player = track.player.flatMap(Player.of)
+        VStack(spacing: 7) {
+            HStack(spacing: 10) {
+                if let player { Image(nsImage: player.icon).resizable().frame(width: 38, height: 38) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title).font(.system(size: 13, weight: .semibold))
+                    Text(track.artist ?? track.app ?? "").font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
+                }
+                .lineLimit(1)
+                Spacer(minLength: 4)
                 button("backward.fill", "Previous", .previous)
-                button(track.isPlaying ? "pause.fill" : "play.fill", track.isPlaying ? "Pause" : "Play", .playPause, size: 16)
+                Button { model.music(.playPause) } label: {
+                    Image(systemName: track.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 14))
+                        .foregroundStyle(.black).frame(width: 32, height: 32).background(Circle().fill(.white))
+                }
+                .help(track.isPlaying ? "Pause" : "Play")
+                .accessibilityLabel(track.isPlaying ? "Pause" : "Play")
                 button("forward.fill", "Next", .next)
             }
+            if track.position(now: Date()) != nil {
+                TimelineView(.periodic(from: .now, by: 1)) { progress(track.position(now: $0.date) ?? 0, of: track.duration ?? 1) }
+            }
         }
+        .padding(.horizontal, 11).padding(.vertical, 9)
+        .background {
+            let color = player?.color ?? .white
+            LinearGradient(colors: [color.opacity(player == nil ? 0.08 : 0.55), color.opacity(player == nil ? 0.08 : 0.18)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .help([track.title, track.artist, track.app].compactMap { $0 }.joined(separator: "\n"))
     }
 
-    private func button(_ symbol: String, _ name: String, _ command: MusicCommand, size: CGFloat = 12) -> some View {
+    private func button(_ symbol: String, _ name: String, _ command: MusicCommand) -> some View {
         Button { model.music(command) } label: {
-            Image(systemName: symbol).font(.system(size: size)).frame(width: 28, height: 32).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: 13)).frame(width: 28, height: 32).contentShape(Rectangle())
         }
         .help(name)
         .accessibilityLabel(name)
+    }
+
+    private func progress(_ position: Double, of duration: Double) -> some View {
+        HStack(spacing: 8) {
+            Text(clock(position))
+            Bar(filled: position / duration, color: .white)
+            Text(clock(duration))
+        }
+        .font(.system(size: 9, weight: .medium)).monospacedDigit().foregroundStyle(.white.opacity(0.65))
+    }
+
+    private func clock(_ seconds: Double) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
+}
+
+/// A player's icon and the colour that stands out in it, worked out once each.
+@MainActor
+struct Player {
+    let icon: NSImage
+    let color: Color
+    private static var known: [String: Player] = [:]
+
+    static func of(_ id: String) -> Player? {
+        if let player = known[id] { return player }
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: app.path)
+        known[id] = Player(icon: icon, color: standout(in: icon))
+        return known[id]
+    }
+
+    /// The average, counting vivid pixels most, so white borders don't wash it out.
+    private static func standout(in icon: NSImage) -> Color {
+        let side = 24
+        guard let map = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return .white }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: map)
+        icon.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+        var r = 0.0, g = 0.0, b = 0.0, total = 0.001
+        for x in 0..<side { for y in 0..<side {
+            guard let c = map.colorAt(x: x, y: y) else { continue }
+            let weight = c.alphaComponent * (0.02 + c.saturationComponent * c.brightnessComponent)
+            r += c.redComponent * weight; g += c.greenComponent * weight; b += c.blueComponent * weight; total += weight
+        } }
+        return Color(red: r / total, green: g / total, blue: b / total)
+    }
+}
+
+/// A thin line, filled from the left.
+struct Bar: View {
+    var filled: Double
+    var color: Color
+
+    var body: some View {
+        GeometryReader { area in
+            Capsule().fill(.white.opacity(0.2))
+            Capsule().fill(color).frame(width: area.size.width * min(max(0, filled), 1))
+        }
+        .frame(height: 3)
+    }
+}
+
+struct MeetingRow: View {
+    var model: AppModel
+    var meeting: Meeting
+
+    var body: some View {
+        let wait = meeting.countdown(now: model.now)
+        HStack(spacing: 9) {
+            Image(systemName: "calendar").foregroundStyle(.orange)
+            Text(meeting.title).fontWeight(.semibold).lineLimit(1)
+            Text(wait == "now" ? "Now" : "In \(wait)").foregroundStyle(.secondary).monospacedDigit().fixedSize()
+            Spacer(minLength: 0)
+            if let url = meeting.joinURL { Pill("Join", isOn: true) { model.join(url) } }
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 36)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.08)))
+    }
+}
+
+struct Pill: View {
+    var text: String
+    var isOn: Bool
+    var action: () -> Void
+    init(_ text: String, isOn: Bool = false, action: @escaping () -> Void) { self.text = text; self.isOn = isOn; self.action = action }
+
+    var body: some View {
+        Button(action: action) {
+            Text(text).fontWeight(.semibold).foregroundStyle(isOn ? .black : .white)
+                .padding(.horizontal, 11).padding(.vertical, 4)
+                .background(Capsule().fill(isOn ? Color.orange : .white.opacity(0.14)))
+        }
+    }
+}
+
+struct FocusPage: View {
+    var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let focus = model.focus {
+                TimelineView(.periodic(from: .now, by: 1)) { time in
+                    let left = max(0, focus.end.timeIntervalSince(time.date))
+                    VStack(spacing: 8) {
+                        Text(String(format: "%d:%02d", Int(left.rounded(.up)) / 60, Int(left.rounded(.up)) % 60))
+                            .font(.system(size: 34, weight: .semibold, design: .rounded)).monospacedDigit()
+                        Bar(filled: 1 - left / Double(max(1, focus.minutes) * 60), color: .orange).frame(width: 220)
+                    }
+                }
+                Pill("Stop") { model.stopFocus() }
+            } else {
+                Text("Focus for how many minutes?").foregroundStyle(.secondary)
+                HStack { ForEach([5, 15, 25, 50], id: \.self) { m in Pill("\(m)") { model.startFocus(minutes: m) } } }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct SettingsPage: View {
+    var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 6) {
+            row("Start at login") {
+                Pill(model.startsAtLogin ? "On" : "Off", isOn: model.startsAtLogin) { model.setStartsAtLogin(!model.startsAtLogin) }
+            }
+            row("Next meeting") {
+                switch model.calendarAccess {
+                case .allowed: Text("On").foregroundStyle(.secondary)
+                case .notAsked: Pill("Allow calendar") { model.askForCalendar() }
+                case .refused: Pill("Open Settings") { model.askForCalendar() }
+                }
+            }
+            row("Open from the keyboard") { Text("⌃⌥T").foregroundStyle(.secondary) }
+            row("Taand") { Pill("Quit") { NSApplication.shared.terminate(nil) } }
+        }
+    }
+
+    private func row(_ title: String, @ViewBuilder _ control: () -> some View) -> some View {
+        HStack { Text(title); Spacer(); control() }.frame(height: 25).padding(.horizontal, 4)
     }
 }
 
@@ -255,19 +374,31 @@ struct CopiedList: View {
 
     var body: some View {
         if model.clipboard.clips.isEmpty {
-            Hint("Text you copy shows up here for a day, until you quit Taand.")
+            Hint("Text and images you copy show up here for a day, until you quit Taand.")
         } else {
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(model.clipboard.clips) { clip in
                         HStack {
                             Button { model.copy(clip); model.justCopied = clip.id } label: {
-                                Text(clip.preview).lineLimit(1)
+                                HStack(spacing: 8) {
+                                    if let image = Thumbnail.of(clip) {
+                                        Image(nsImage: image).resizable().scaledToFill().frame(width: 44, height: 28)
+                                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    }
+                                    Text(clip.preview).lineLimit(1)
+                                }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
                             }
                             .help("Copy this again")
                             if model.justCopied == clip.id { Image(systemName: "checkmark").foregroundStyle(.orange) }
+                            Button { model.clipboard.togglePin(clip.id, now: Date()) } label: {
+                                Image(systemName: clip.isPinned ? "pin.fill" : "pin").font(.system(size: 10))
+                                    .foregroundStyle(clip.isPinned ? .orange : .secondary).frame(width: 18, height: 18).contentShape(Rectangle())
+                            }
+                            .help(clip.isPinned ? "Unpin" : "Pin, so it doesn't expire")
+                            .accessibilityLabel(clip.isPinned ? "Unpin" : "Pin")
                             RemoveButton { model.clipboard.remove(clip.id) }
                         }
                         .padding(.horizontal, 11).padding(.vertical, 5)
@@ -276,6 +407,23 @@ struct CopiedList: View {
                 }
             }
         }
+    }
+}
+
+/// Small pictures of copied images, made once each.
+@MainActor
+enum Thumbnail {
+    private static let made = NSCache<NSUUID, NSImage>()
+
+    static func of(_ clip: Clip) -> NSImage? {
+        guard let data = clip.image else { return nil }
+        if let image = made.object(forKey: clip.id as NSUUID) { return image }
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 160] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        let image = NSImage(cgImage: small, size: .zero)
+        made.setObject(image, forKey: clip.id as NSUUID)
+        return image
     }
 }
 
@@ -292,6 +440,15 @@ struct ShelfRow: View {
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 10) {
+                    Button { model.airDropShelf() } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 18)).foregroundStyle(.black)
+                                .frame(width: 44, height: 44).background(Circle().fill(.orange))
+                            Text("AirDrop").font(.system(size: 10))
+                        }
+                        .frame(width: 60)
+                    }
+                    .help("Send everything on the shelf with AirDrop")
                     ForEach(model.shelf.files, id: \.self) { file in
                         VStack(spacing: 4) {
                             Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))

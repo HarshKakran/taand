@@ -53,7 +53,22 @@ public struct Track: Equatable, Decodable {
     public let title: String
     public let artist: String?
     public let app: String?
+    /// The player's bundle identifier.
+    public var player: String? = nil
+    public var duration: Double? = nil
+    /// How far in it was at `measuredAt`, in seconds since 1970.
+    public var elapsed: Double? = nil
+    public var measuredAt: Double? = nil
+    public var rate: Double? = nil
     public var isPlaying: Bool
+
+    /// Seconds into the song. macOS reports it only now and then, so this
+    /// counts on from the last report.
+    public func position(now: Date) -> Double? {
+        guard let elapsed, let duration, duration > 0 else { return nil }
+        let since = isPlaying ? now.timeIntervalSince1970 - (measuredAt ?? now.timeIntervalSince1970) : 0
+        return min(max(0, elapsed + since * (rate ?? 1)), duration)
+    }
 
     /// Reads one line from the now-playing script. Nil when nothing is on.
     public static func read(_ json: Data) -> Track? {
@@ -97,5 +112,17 @@ public struct Device: Equatable, Identifiable {
             devices.append(Device(name: name, kind: kind, percent: nil, isCharging: false))
         }
         return devices
+    }
+}
+
+/// Picks the connected devices to warn about, once each time they run low.
+public struct LowBatteryAlerts {
+    private var warned: Set<String> = []
+    public init() {}
+
+    /// macOS already warns about the Mac's own battery, so that one is skipped.
+    public mutating func check(_ devices: [Device]) -> [Device] {
+        for d in devices where d.isCharging || (d.percent ?? 0) > 25 { warned.remove(d.name) }
+        return devices.filter { $0.kind != "Mac" && $0.isLow && warned.insert($0.name).inserted }
     }
 }

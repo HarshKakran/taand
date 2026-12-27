@@ -4,6 +4,9 @@ public struct Clip: Identifiable, Equatable {
     public let id: UUID
     public let text: String
     public let copiedAt: Date
+    /// PNG data, for a copied image. `text` then describes it.
+    public var image: Data? = nil
+    public var isPinned = false
 
     /// First line with something on it, short enough for one row.
     public var preview: String {
@@ -14,7 +17,7 @@ public struct Clip: Identifiable, Equatable {
     }
 }
 
-/// Copied text, newest first. Lives in memory only and is gone when the app quits.
+/// Copied text and images, pinned ones first, then newest. Lives in memory only and is gone when the app quits.
 public struct ClipboardHistory {
     /// Markers password managers and similar tools put on copies that nobody
     /// should keep. See nspasteboard.org.
@@ -27,6 +30,8 @@ public struct ClipboardHistory {
     public var limit = 30
     public var maxAge: TimeInterval = 24 * 3600
     public var maxLength = 100_000
+    public var maxImages = 10
+    public var maxImageBytes = 20_000_000
     public private(set) var clips: [Clip] = []
 
     public init() {}
@@ -36,15 +41,41 @@ public struct ClipboardHistory {
         guard Self.privateTypes.isDisjoint(with: types),
               text.count <= maxLength,
               text.contains(where: { !$0.isWhitespace }) else { return false }
-        clips.removeAll { $0.text == text }
-        clips.insert(Clip(id: UUID(), text: text, copiedAt: now), at: 0)
-        expire(now: now)
+        put(Clip(id: UUID(), text: text, copiedAt: now))
         return true
     }
 
+    @discardableResult
+    public mutating func add(image: Data, named name: String, types: [String], now: Date) -> Bool {
+        guard Self.privateTypes.isDisjoint(with: types), image.count <= maxImageBytes else { return false }
+        put(Clip(id: UUID(), text: name, copiedAt: now, image: image))
+        return true
+    }
+
+    private mutating func put(_ new: Clip) {
+        var clip = new
+        if let i = clips.firstIndex(where: { $0.text == new.text && $0.image == new.image }) {
+            clip.isPinned = clips.remove(at: i).isPinned
+        }
+        clips.insert(clip, at: 0)
+        expire(now: new.copiedAt)
+    }
+
+    /// Pinned clips stay until they are unpinned or removed.
     public mutating func expire(now: Date) {
-        clips.removeAll { now.timeIntervalSince($0.copiedAt) > maxAge }
-        if clips.count > limit { clips.removeLast(clips.count - limit) }
+        var images = 0
+        let loose = clips.filter { clip in
+            guard !clip.isPinned, now.timeIntervalSince(clip.copiedAt) <= maxAge else { return false }
+            if clip.image != nil { images += 1 }
+            return clip.image == nil || images <= maxImages
+        }
+        clips = clips.filter(\.isPinned) + loose.prefix(limit)
+    }
+
+    public mutating func togglePin(_ id: UUID, now: Date) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        clips[i].isPinned.toggle()
+        expire(now: now)
     }
 
     public mutating func remove(_ id: UUID) { clips.removeAll { $0.id == id } }

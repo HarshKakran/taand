@@ -5,7 +5,7 @@ import Foundation
 
 /// Where things sit on screen. AppKit coordinates: y grows upwards.
 public struct NotchLayout: Equatable {
-    public static let openSize = CGSize(width: 460, height: 226)
+    public static let openSize = CGSize(width: 460, height: 270)
 
     public let screen: CGRect
     public let notch: CGSize
@@ -47,13 +47,15 @@ public struct HoverGate {
     public var openDelay: TimeInterval = 0.12
     public var closeDelay: TimeInterval = 0.35
     public private(set) var isOpen = false
+    private var isHeld = false
     private var pendingSince: TimeInterval?
 
     public init() {}
 
     /// Returns how long to wait before asking again, or nil when settled.
     public mutating func update(inside: Bool, now: TimeInterval) -> TimeInterval? {
-        guard inside != isOpen else { pendingSince = nil; return nil }
+        if inside { isHeld = false }   // from here on it closes when the pointer leaves
+        guard inside != isOpen, !isHeld else { pendingSince = nil; return nil }
         let since = pendingSince ?? now
         pendingSince = since
         let left = since + (inside ? openDelay : closeDelay) - now
@@ -64,4 +66,10 @@ public struct HoverGate {
     }
 
     public mutating func openNow() { isOpen = true; pendingSince = nil }
+    public mutating func closeNow() { isOpen = false; isHeld = false; pendingSince = nil }
+
+    /// Opens without the pointer, for the keyboard shortcut and alerts, and
+    /// stays open until the pointer has been in and out, or `release`.
+    public mutating func hold() { openNow(); isHeld = true }
+    public mutating func release() { isHeld = false }
 }

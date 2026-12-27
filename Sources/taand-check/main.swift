@@ -37,6 +37,12 @@ _ = gate.update(inside: false, now: 3)
 check("leaving closes it", gate.update(inside: false, now: 3.4) == nil && !gate.isOpen)
 gate.openNow()
 check("a file drag opens at once", gate.isOpen)
+gate.closeNow(); gate.hold()
+check("a held panel stays without the pointer", gate.update(inside: false, now: 10) == nil && gate.update(inside: false, now: 20) == nil && gate.isOpen)
+_ = gate.update(inside: true, now: 21); _ = gate.update(inside: false, now: 22); _ = gate.update(inside: false, now: 23)
+check("a visit ends the hold", !gate.isOpen)
+gate.hold(); gate.release(); _ = gate.update(inside: false, now: 30); _ = gate.update(inside: false, now: 31)
+check("release lets it close", !gate.isOpen)
 
 // Clipboard
 var clips = ClipboardHistory()
@@ -54,6 +60,17 @@ check("preview is the first real line", clips.clips[0].preview == "func main() {
 clips.add(String(repeating: "x", count: 200), types: [], now: mins(24 * 60 + 3))
 check("preview is cut", clips.clips[0].preview.count == 90)
 check("huge copies are skipped", !clips.add(String(repeating: "y", count: 100_001), types: [], now: t0))
+var pins = ClipboardHistory()
+pins.add("keep", types: [], now: t0); pins.add("drop", types: [], now: t0)
+pins.togglePin(pins.clips[1].id, now: t0)
+check("pinned clips come first", pins.clips.map(\.text) == ["keep", "drop"])
+pins.add("keep", types: [], now: mins(1))
+check("copying a pinned clip keeps the pin", pins.clips.count == 2 && pins.clips[0].isPinned)
+pins.expire(now: mins(3 * 24 * 60))
+check("pinned clips don't expire", pins.clips.map(\.text) == ["keep"])
+for i in 0..<15 { pins.add(image: Data([UInt8(i)]), named: "Image", types: [], now: mins(3 * 24 * 60)) }
+check("images are kept, newest ten", pins.clips.count == 11 && pins.clips[1].image == Data([14]))
+check("private images are skipped", !pins.add(image: Data([99]), named: "Image", types: ["org.nspasteboard.ConcealedType"], now: t0))
 
 // Shelf
 var shelf = Shelf()
@@ -92,6 +109,8 @@ check("plain http fails", link("http://zoom.us/j/1") == nil)
 func track(_ s: String) -> Track? { Track.read(Data(s.utf8)) }
 check("playing track", track(#"{"title":"Song","artist":"Band","app":"Brave","isPlaying":true}"#)?.artist == "Band")
 check("artist may be missing", track(#"{"title":"Song","isPlaying":false}"#)?.isPlaying == false)
+let timed = track(#"{"title":"Song","isPlaying":true,"duration":200,"elapsed":10,"measuredAt":1800000000,"rate":1}"#)
+check("position counts on, up to the end", timed?.position(now: mins(1)) == 70 && timed?.position(now: mins(9)) == 200)
 check("nothing on is fine", track("") == nil && track("null") == nil && track(#"{"title":"","isPlaying":true}"#) == nil)
 
 // Batteries
@@ -106,6 +125,10 @@ check("this Mac, then connected devices", devices.map(\.name) == ["This Mac", "B
 check("levels are read, or left empty", devices.map(\.percent) == [80, 15, nil])
 check("kind and state are read", devices[1].kind == "Headset" && devices[1].isLow && devices[0].isCharging)
 check("no output is fine", Device.read(power: "", bluetooth: Data()).isEmpty)
+var alerts = LowBatteryAlerts()
+func buds(_ percent: Int) -> [Device] { Device.read(power: " -Buds (id=1)\t\(percent)%; discharging present: true", bluetooth: Data()) }
+check("low battery warns once", alerts.check(buds(30)).isEmpty && alerts.check(buds(20)).count == 1 && alerts.check(buds(19)).isEmpty)
+check("and again after a charge", alerts.check(buds(90)).isEmpty && alerts.check(buds(10)).count == 1)
 
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

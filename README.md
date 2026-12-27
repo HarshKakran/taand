@@ -1,16 +1,18 @@
 # Taand
 
 A small Mac app that puts the notch to work. Rest the pointer on it and a panel
-opens. A *taand* (टाँड) is the high shelf in a house where you put things up out
-of the way.
+opens, or press Control-Option-T. A *taand* (टाँड) is the high shelf in a house
+where you put things up out of the way.
 
 | Part | What it does |
 |---|---|
-| Copied | Keeps the text you copy for a day, up to 30 items. Click one to copy it again. |
-| Shelf | Drag files onto the notch, then drag them out somewhere else. It points at your files and never copies them. |
+| Copied | Keeps the text and images you copy for a day, up to 30 items. Click one to copy it again, or pin it to keep it until you quit Taand. |
+| Shelf | Drag files onto the notch, then drag them out somewhere else. It points at your files and never copies them. One click sends them all with AirDrop. |
 | Next meeting | Shows a countdown, and a Join button for Zoom, Meet, Teams and Webex links. |
-| Music | Shows what's playing in any app or browser, with previous, play/pause and next. |
-| Batteries | Shows how full this Mac and each connected Bluetooth device is, if the device says. |
+| Music | Shows what's playing in any app or browser, with the time and previous, play/pause and next. |
+| Batteries | Shows how full this Mac and each connected Bluetooth device is, if the device says. Opens for a few seconds when a device other than the Mac drops to 20%. |
+| Focus timer | Counts down 5, 15, 25 or 50 minutes, then opens with a sound. |
+| Settings | Start at login, calendar access, and Quit. |
 
 Closed, it stays exactly the size of the notch. Screens without a notch get a
 drawn one.
@@ -32,9 +34,9 @@ If it says an SDK is incomplete, a folder in
 breaks Swift's default build system for every project, so the script falls back
 to the older one, which Apple is retiring. Move that folder elsewhere to fix it.
 
-There is no Dock icon. Quit with the power button in the open panel.
+There is no Dock icon. Quit from the gear in the open panel.
 
-- **Calendar:** press "Show my next meeting" and allow access. It reads the
+- **Calendar:** press "Allow calendar" under the gear. It reads the
   Mac's own Calendar app, so a Google calendar shows only once that account is
   added in System Settings under Internet Accounts.
 - **Clipboard:** newer macOS versions may ask whether Taand can paste from
@@ -45,7 +47,7 @@ There is no Dock icon. Quit with the power button in the open panel.
 ## Status
 
 Builds and runs on macOS 27 with the Command Line Tools alone. The rules in
-`TaandCore` have 45 checks: `swift run taand-check`.
+`TaandCore` have 56 checks: `swift run taand-check`.
 
 ## Privacy
 
@@ -64,11 +66,12 @@ app marking them: a password copied from a plain note is kept like other text.
 - It uses public Apple APIs, except for music. macOS keeps that in a private
   framework that answers only Apple's own programs, so `PanelWatcher` asks
   through `osascript` while the panel is open. A macOS update could break it.
+  Album art isn't handed over this way, so the song card uses the player's icon.
 - Views keep no `@State`: since the macOS 27 SDK it needs full Xcode.
 
 ## Left to do
 
-1. A keyboard shortcut, start at login, images in Copied, a choice of screen.
+1. A choice of screen, and of keyboard shortcut.
 2. A way for scripts to put a line in the notch, such as a finished build.
 
 ## Projects that already do this
