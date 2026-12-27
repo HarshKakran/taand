@@ -367,8 +367,8 @@ struct SpeedPage: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                SpeedCard(symbol: "arrow.down", name: "Download", line: run.down, isActive: run.phase == .down, color: .orange)
-                SpeedCard(symbol: "arrow.up", name: "Upload", line: run.up, isActive: run.phase == .up, color: .cyan)
+                SpeedCard(symbol: "arrow.down", name: "Download", line: run.down, isActive: [.down, .both].contains(run.phase), color: .orange)
+                SpeedCard(symbol: "arrow.up", name: "Upload", line: run.up, isActive: [.up, .both].contains(run.phase), color: .cyan)
                 VStack(alignment: .leading, spacing: 0) {
                     CardTitle(symbol: "stopwatch", name: "Delay", color: .green)
                     BigNumber(text: run.delay.map(String.init), unit: "ms")
@@ -392,14 +392,15 @@ struct SpeedPage: View {
     }
 
     private var status: String {
-        let place = run.server.map { " · Nearest server: \($0)" } ?? ""
+        let place = run.server.map { " · \($0)" } ?? ""
         switch run.phase {
         case .notRun: return "Takes about 13 seconds and up to 150 MB"
-        case .delay: return "Finding the nearest server…"
+        case .delay: return "Finding a server…"
         case .down: return "Testing download…" + place
         case .up: return "Testing upload…" + place
+        case .both: return "Testing with Apple's server, about 10 seconds…"
         case .done: return "\(run.megabytes) MB used" + place
-        case .failed: return run.minutesToWait.map { "Too many tests for now. Try again in \($0) min." } ?? "That didn't work. Are you online?"
+        case .failed: return "That didn't work. Are you online?"
         }
     }
 }

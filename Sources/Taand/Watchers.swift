@@ -56,8 +56,8 @@ final class Shortcut {
 }
 
 /// Runs one of the Mac's own command line tools and returns what it prints.
-private func output(of tool: String, _ arguments: [String]) -> Data {
-    let process = Process(), out = Pipe()
+private func output(of tool: String, _ arguments: [String], in process: Process = Process()) -> Data {
+    let out = Pipe()
     process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = arguments
     process.standardOutput = out
@@ -178,14 +178,16 @@ final class PanelWatcher {
         """
 }
 
-/// Measures the internet connection against Cloudflare's public speed test,
-/// which answers from its nearest city. Only when asked, and each direction
+/// Measures the internet connection, only when asked. Cloudflare answers from
+/// its nearest city but allows just a few tests an hour, so Apple's
+/// `networkQuality` steps in while Cloudflare wants a break. With Cloudflare, and each direction
 /// stops after six seconds or its data limit, whichever comes first.
 @MainActor
 final class SpeedTester {
     nonisolated static let seconds = 6.0   // each way
     private let model: AppModel
     private var test: Task<Void, Never>?
+    private var cloudflareRestsUntil = Date.distantPast
 
     init(model: AppModel) {
         self.model = model
@@ -195,31 +197,52 @@ final class SpeedTester {
 
     private func start() {
         stop()
-        model.speedTest.phase = .delay
-        test = Task { [model] in
-            await Self.measureDelay(model)
-            for (phase, line, isUpload, limit) in [(SpeedRun.Phase.down, \SpeedRun.down, false, 100_000_000), (.up, \.up, true, 50_000_000)] {
-                guard !Task.isCancelled, model.speedTest.phase != .failed else { return }
-                model.speedTest.phase = phase
-                let traffic = Traffic(isUpload: isUpload), began = ProcessInfo.processInfo.systemUptime
-                traffic.start()
-                defer { traffic.stop() }
-                var time = 0.0
-                while time < Self.seconds, traffic.bytes < limit, traffic.secondsToWait == nil, !Task.isCancelled {
-                    model.speedTest[keyPath: line].add(traffic.bytes, at: time)
-                    try? await Task.sleep(for: .milliseconds(200))
-                    time = ProcessInfo.processInfo.systemUptime - began
-                }
-                guard !Task.isCancelled else { return }
-                model.speedTest[keyPath: line].add(traffic.bytes, at: time)
-                if traffic.bytes == 0 || traffic.secondsToWait != nil {
-                    model.speedTest.minutesToWait = traffic.secondsToWait.map { $0 / 60 + 1 }
-                    model.speedTest.phase = .failed
-                    return
-                }
+        test = Task {
+            if cloudflareRestsUntil < Date() {
+                guard let wait = await askCloudflare() else { return }
+                cloudflareRestsUntil = Date() + Double(wait)
             }
-            model.speedTest.phase = .done
+            await askApple()
         }
+    }
+
+    private func askApple() async {
+        guard !Task.isCancelled else { return }
+        model.speedTest = SpeedRun()
+        model.speedTest.phase = .both
+        let process = Process()
+        let answer = await withTaskCancellationHandler {
+            await Task.detached { output(of: "/usr/bin/networkQuality", ["-c", "-M", "10"], in: process) }.value
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+        guard !Task.isCancelled else { return }
+        if let run = SpeedRun.read(answer) { model.speedTest = run } else { model.speedTest.phase = .failed }
+    }
+
+    /// Returns the seconds to wait if Cloudflare wants a break.
+    private func askCloudflare() async -> Int? {
+        model.speedTest.phase = .delay
+        await measureDelay()
+        for (phase, line, limit) in [(SpeedRun.Phase.down, \SpeedRun.down, 100_000_000), (.up, \.up, 50_000_000)] {
+            guard !Task.isCancelled, model.speedTest.phase != .failed else { return nil }
+            model.speedTest.phase = phase
+            let traffic = Traffic(isUpload: phase == .up), began = ProcessInfo.processInfo.systemUptime
+            traffic.start()
+            defer { traffic.stop() }
+            var time = 0.0
+            while time < Self.seconds, traffic.bytes < limit, traffic.secondsToWait == nil, !Task.isCancelled {
+                model.speedTest[keyPath: line].add(traffic.bytes, at: time)
+                try? await Task.sleep(for: .milliseconds(200))
+                time = ProcessInfo.processInfo.systemUptime - began
+            }
+            guard !Task.isCancelled else { return nil }
+            if let wait = traffic.secondsToWait { return wait }
+            model.speedTest[keyPath: line].add(traffic.bytes, at: time)
+            if traffic.bytes == 0 { model.speedTest.phase = .failed; return nil }
+        }
+        model.speedTest.phase = .done
+        return nil
     }
 
     private func stop() {
@@ -228,7 +251,7 @@ final class SpeedTester {
     }
 
     /// The quickest of six empty requests. The first also opens the connection.
-    private static func measureDelay(_ model: AppModel) async {
+    private func measureDelay() async {
         let web = URLSession(configuration: Traffic.settings)
         defer { web.finishTasksAndInvalidate() }
         for i in 0..<6 {
@@ -241,7 +264,7 @@ final class SpeedTester {
             if i > 0 { model.speedTest.delay = min(took, model.speedTest.delay ?? took) }
             // Cloudflare ends this header with the airport code of its city.
             let ray = (answer as? HTTPURLResponse)?.value(forHTTPHeaderField: "cf-ray")
-            model.speedTest.server = ray?.split(separator: "-").last.map(String.init)
+            model.speedTest.server = "Cloudflare" + (ray?.split(separator: "-").last.map { ", " + $0 } ?? "")
         }
     }
 }
@@ -253,8 +276,7 @@ private final class Traffic: NSObject, URLSessionDataDelegate, @unchecked Sendab
     private var count = 0
     private var wait: Int?
     private var sessions: [URLSession] = []
-    private static let chunk = 10_000_000
-    private static let filler = Data((0..<chunk).map { UInt8(truncatingIfNeeded: $0 &* 31 ^ $0 >> 7) })
+    private static let filler = Data((0..<10_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31 ^ $0 >> 7) })
 
     init(isUpload: Bool) { self.isUpload = isUpload }
 
@@ -285,7 +307,7 @@ private final class Traffic: NSObject, URLSessionDataDelegate, @unchecked Sendab
             request.httpMethod = "POST"
             session.uploadTask(with: request, from: Self.filler).resume()
         } else {
-            session.dataTask(with: Self.download(bytes: Self.chunk)).resume()
+            session.dataTask(with: Self.download(bytes: 10_000_000)).resume()
         }
     }
 

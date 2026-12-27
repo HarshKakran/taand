@@ -147,5 +147,9 @@ check("the slow start is left out", line.overall == 8)
 check("a speed for each step", line.speeds.count == 9 && line.speeds.first == 0 && line.now == 8)
 check("speeds read right", SpeedLine.text(93.4) == "93" && SpeedLine.text(2.63) == "2.6")
 
+let apple = SpeedRun.read(Data(#"{"dl_throughput":93416688,"ul_throughput":2634098,"base_rtt":173.76,"dl_bytes_transferred":172894420,"ul_bytes_transferred":30605309,"test_endpoint":"hkhkg1-edge-fx-006.aaplimg.com"}"#.utf8))
+check("Apple's result is read", apple?.down.overall == 93.416688 && apple?.up.overall == 2.634098 && apple?.delay == 174 && apple?.megabytes == 203 && apple?.server == "Apple, HKG")
+check("a failed test has no result", SpeedRun.read(Data(#"{"error_code":-1009}"#.utf8)) == nil && SpeedRun.read(Data()) == nil)
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

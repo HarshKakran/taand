@@ -74,6 +74,9 @@ final class NotchController: NSObject, NSApplicationDelegate {
         }) { monitors.append(m) }
     }
 
+    // Or a speed test could go on using data after Taand has quit.
+    func applicationWillTerminate(_ notification: Notification) { model.stopSpeedTest() }
+
     /// Puts the panel on the screen with the notch, or the main one.
     private func place() {
         guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.screens.first else { return }
