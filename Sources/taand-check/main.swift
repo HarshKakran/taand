@@ -1,0 +1,108 @@
+import Foundation
+import TaandCore
+
+// Plain checks instead of XCTest, so they run with Apple's Command Line Tools
+// alone, without the full Xcode.
+var passed = 0, failed = 0
+func check(_ what: String, _ ok: Bool) {
+    if ok { passed += 1 } else { failed += 1; print("FAIL  \(what)") }
+}
+let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+func mins(_ m: Double) -> Date { t0.addingTimeInterval(m * 60) }
+
+// Geometry, with a 14-inch MacBook Pro's numbers
+let mac = NotchLayout(screen: CGRect(x: 0, y: 0, width: 1512, height: 982), leftArea: 663, rightArea: 664, topInset: 32, menuBarHeight: 33)
+check("real notch is found", mac.hasRealNotch && mac.notch == CGSize(width: 185, height: 32))
+check("closed shape matches the notch", mac.closedSize(live: false).width == 185)
+check("wings are added when live", mac.closedSize(live: true).width == 185 + 108)
+check("window touches the top edge", mac.windowRect.maxY == 982 && mac.windowRect.midX == 756)
+check("window holds the open panel", mac.windowRect.width >= NotchLayout.openSize.width)
+check("pointer on the top edge counts", mac.hotRect(open: false, live: false).contains(CGPoint(x: 756, y: 982)))
+check("pointer beside the notch doesn't", !mac.hotRect(open: false, live: false).contains(CGPoint(x: 600, y: 975)))
+check("open area is larger", mac.hotRect(open: true, live: false).contains(CGPoint(x: 600, y: 850)))
+let ext = NotchLayout(screen: CGRect(x: 1512, y: -200, width: 2560, height: 1440), leftArea: nil, rightArea: nil, topInset: 0, menuBarHeight: 24)
+check("plain screen gets a drawn notch", !ext.hasRealNotch && ext.notch.height == 24)
+check("second screen's offset is kept", ext.windowRect.midX == 2792 && ext.windowRect.maxY == 1240)
+
+// Hover
+var gate = HoverGate()
+check("hover waits first", gate.update(inside: true, now: 0) != nil && !gate.isOpen)
+check("passing over does nothing", gate.update(inside: false, now: 0.05) == nil && !gate.isOpen)
+_ = gate.update(inside: true, now: 1)
+check("a rest opens it", gate.update(inside: true, now: 1.12) == nil && gate.isOpen)
+_ = gate.update(inside: false, now: 2)
+check("a brief slip keeps it open", gate.update(inside: true, now: 2.2) == nil && gate.isOpen)
+_ = gate.update(inside: false, now: 3)
+check("leaving closes it", gate.update(inside: false, now: 3.4) == nil && !gate.isOpen)
+gate.openNow()
+check("a file drag opens at once", gate.isOpen)
+
+// Clipboard
+var clips = ClipboardHistory()
+check("text is kept", clips.add("one", types: ["public.utf8-plain-text"], now: t0))
+check("passwords are skipped", !clips.add("hunter2", types: ["org.nspasteboard.ConcealedType"], now: t0))
+check("blank copies are skipped", !clips.add(" \n\t", types: [], now: t0))
+clips.add("two", types: [], now: mins(1)); clips.add("one", types: [], now: mins(2))
+check("copying again moves it up", clips.clips.map(\.text) == ["one", "two"])
+clips.add("three", types: [], now: mins(24 * 60 + 1.5))
+check("day-old copies expire", clips.clips.map(\.text) == ["three", "one"])
+for i in 0..<50 { clips.add("n\(i)", types: [], now: mins(24 * 60 + 2)) }
+check("history is capped", clips.clips.count == 30 && clips.clips.first?.text == "n49")
+clips.add("\n\n   func main() {\n}", types: [], now: mins(24 * 60 + 3))
+check("preview is the first real line", clips.clips[0].preview == "func main() {")
+clips.add(String(repeating: "x", count: 200), types: [], now: mins(24 * 60 + 3))
+check("preview is cut", clips.clips[0].preview.count == 90)
+check("huge copies are skipped", !clips.add(String(repeating: "y", count: 100_001), types: [], now: t0))
+
+// Shelf
+var shelf = Shelf()
+let a = URL(fileURLWithPath: "/tmp/a.txt"), b = URL(fileURLWithPath: "/tmp/b.txt")
+check("files are added once", shelf.add([a, b, URL(fileURLWithPath: "/tmp/x/../a.txt")]) == 2)
+check("web links aren't files", shelf.add([URL(string: "https://example.com")!]) == 0)
+shelf.prune { $0 == b }
+check("missing files drop off", shelf.files == [b])
+shelf.add((0..<20).map { URL(fileURLWithPath: "/tmp/\($0)") })
+check("shelf is capped", shelf.files.count == 12)
+
+// Quit apps
+var quits = QuitHistory()
+func app(_ n: String) -> QuitApp { QuitApp(bundleID: n, name: n, location: a, quitAt: t0) }
+["a", "b", "a"].forEach { quits.quit(app($0)) }
+check("latest quit first, once", quits.apps.map(\.name) == ["a", "b"])
+quits.launched("a")
+check("a reopened app leaves the list", quits.apps.map(\.name) == ["b"])
+(0..<9).forEach { quits.quit(app("q\($0)")) }
+check("quit list is capped", quits.apps.count == 6)
+
+// Meetings
+let allDay = Meeting(title: "Holiday", start: mins(-60), end: mins(900), isAllDay: true)
+let no = Meeting(title: "Declined", start: mins(1), end: mins(30), declined: true)
+let late = Meeting(title: "Started", start: mins(-5), end: mins(25))
+let old = Meeting(title: "Long one", start: mins(-40), end: mins(20))
+let soon = Meeting(title: "Soon", start: mins(12), end: mins(40))
+check("skips all-day and declined", Meeting.next(in: [allDay, no, soon], now: t0) == soon)
+check("one you're late for comes first", Meeting.next(in: [soon, late], now: t0) == late)
+check("one long under way gives way", Meeting.next(in: [old, soon], now: t0) == soon)
+check("empty calendar is fine", Meeting.next(in: [], now: t0) == nil)
+check("countdowns read right", soon.countdown(now: t0) == "12m" && late.countdown(now: t0) == "now"
+    && Meeting(title: "", start: mins(125), end: mins(130)).countdown(now: t0) == "2h 5m"
+    && Meeting(title: "", start: mins(60), end: mins(90)).countdown(now: t0) == "1h")
+check("soon means 15 minutes", soon.isSoon(now: t0) && !soon.isSoon(now: mins(-4)))
+
+// Join links
+func link(_ s: String) -> String? { JoinLink.find(in: [nil, s])?.absoluteString }
+check("Meet", link("Join: https://meet.google.com/abc-defg-hij.") == "https://meet.google.com/abc-defg-hij")
+check("Zoom subdomain", link("<https://us02web.zoom.us/j/123?pwd=x>") == "https://us02web.zoom.us/j/123?pwd=x")
+check("skips other links first", link("https://example.com/doc then https://teams.microsoft.com/l/meetup-join/1")?.contains("teams") == true)
+check("look-alike hosts fail", link("https://zoom.us.example.com/j/1") == nil && link("https://notzoom.us/j/1") == nil)
+check("hidden host fails", link("https://zoom.us@example.com/j/1") == nil && link("https://a@zoom.us/j/1") == nil)
+check("plain http fails", link("http://zoom.us/j/1") == nil)
+
+// Music
+check("playing track", Track(notice: ["Player State": "Playing", "Name": "Song", "Artist": "Band"])?.isPlaying == true)
+check("paused track stays", Track(notice: ["Player State": "Paused", "Name": "Song"])?.isPlaying == false)
+check("stopped clears", Track(notice: ["Player State": "Stopped", "Name": "Song"]) == nil)
+check("odd notice is ignored", Track(notice: ["Name": 4]) == nil)
+
+print("\(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)
