@@ -165,21 +165,41 @@ public enum AlbumArt {
     }
 }
 
-/// What Apple's `networkQuality -c` measured.
-public struct Speed: Equatable {
-    public let down: Double          // megabits a second
-    public let up: Double
-    public let delay: Int?           // milliseconds, with the line idle
-    public let megabytesUsed: Int
+/// A speed test, from before it starts to its result.
+public struct SpeedRun: Equatable {
+    public enum Phase { case notRun, delay, down, up, done, failed }
+    public var phase = Phase.notRun
+    public var down = SpeedLine()
+    public var up = SpeedLine()
+    public var delay: Int?       // milliseconds there and back
+    public var minutesToWait: Int?   // when the server has had enough tests for now
+    public var server: String?   // the airport code of the city it is in
+    public var megabytes: Int { Int((Double(down.total + up.total) / 1e6).rounded()) }
 
-    public static func read(_ json: Data) -> Speed? {
-        struct Answer: Decodable {
-            let dl_throughput, ul_throughput: Double
-            let base_rtt, dl_bytes_transferred, ul_bytes_transferred: Double?
-        }
-        guard let a = try? JSONDecoder().decode(Answer.self, from: json), a.dl_throughput > 0 else { return nil }
-        return Speed(down: a.dl_throughput / 1e6, up: a.ul_throughput / 1e6, delay: a.base_rtt.map { Int($0.rounded()) },
-                     megabytesUsed: Int((((a.dl_bytes_transferred ?? 0) + (a.ul_bytes_transferred ?? 0)) / 1e6).rounded()))
+    public init() {}
+}
+
+/// How many bytes had moved at each moment, and the speeds that gives in
+/// megabits a second.
+public struct SpeedLine: Equatable {
+    private var points: [Point] = []
+    private struct Point: Equatable { let time: Double; let bytes: Int }
+
+    public init() {}
+    public mutating func add(_ bytes: Int, at time: Double) { points.append(Point(time: time, bytes: bytes)) }
+
+    public var total: Int { points.last?.bytes ?? 0 }
+    /// Speeds over time, each across about a second, to draw.
+    public var speeds: [Double] { points.indices.dropFirst().map { speed(from: max(0, $0 - 5), to: $0) } }
+    /// When each of those speeds was reached, in seconds.
+    public var times: [Double] { points.dropFirst().map(\.time) }
+    public var now: Double? { speeds.last }
+    /// The overall speed. Connections start slowly, so the first third is left out.
+    public var overall: Double? { points.count < 3 ? nil : speed(from: points.count / 3, to: points.count - 1) }
+
+    private func speed(from a: Int, to b: Int) -> Double {
+        let time = points[b].time - points[a].time
+        return time > 0 ? Double(points[b].bytes - points[a].bytes) * 8 / 1e6 / time : 0
     }
 
     /// One decimal for slow lines, none for fast ones.

@@ -11,7 +11,7 @@ where you put things up out of the way.
 | Next meeting | Shows a countdown, and a Join button for Zoom, Meet, Teams and Webex links. |
 | Music | Shows what's playing in any app or browser, with its cover, the time, and previous, play/pause and next. |
 | Batteries | Shows how full this Mac and each connected Bluetooth device is, if the device says. Opens for a few seconds when a device other than the Mac drops to 20%. |
-| Speed test | Measures download, upload and delay with Apple's `networkQuality`, only when you start it. A test takes about 10 seconds and can use over 100 MB. |
+| Speed test | Measures download, upload and delay against Cloudflare's nearest server, only when you start it. A test takes about 13 seconds and at most about 150 MB. After several tests in a row Cloudflare may ask for a break, and the tab says for how long. |
 | Focus timer | Counts down 5, 15, 25 or 50 minutes, then opens with a sound. |
 | Settings | Start at login, album art lookup, and Quit. |
 
@@ -49,12 +49,12 @@ There is no Dock icon. Quit from the gear in the open panel.
 ## Status
 
 Builds and runs on macOS 27 with the Command Line Tools alone. The rules in
-`TaandCore` have 63 checks: `swift run taand-check`.
+`TaandCore` have 65 checks: `swift run taand-check`.
 
 ## Privacy
 
 It saves nothing you copy or park to disk, and goes online for
-two things only: a speed test when you start one, which talks to Apple's servers,
+two things only: a speed test when you start one, which talks to Cloudflare,
 and album covers. For covers it sends a song's title and artist to Apple's iTunes
 search, once a song while the panel is open. It never does so for a plain
 browser tab, whose title may be any page or video. The gear has a switch to turn

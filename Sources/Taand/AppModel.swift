@@ -30,7 +30,7 @@ final class AppModel {
     var track: Track?
     var devices: [Device] = []
     var cover: Picture?
-    var speedTest: SpeedTest = .notRun
+    var speedTest = SpeedRun()
     var findsCovers = UserDefaults.standard.object(forKey: "findsCovers") as? Bool ?? true {
         didSet { UserDefaults.standard.set(findsCovers, forKey: "findsCovers"); if !findsCovers { cover = nil } }
     }
@@ -94,8 +94,6 @@ final class AppModel {
 
     func join(_ url: URL) { NSWorkspace.shared.open(url) }
 }
-
-enum SpeedTest { case notRun, running(since: Date), done(Speed), failed }
 
 struct FocusSession { let minutes: Int; let end: Date }
 

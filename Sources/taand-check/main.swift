@@ -140,9 +140,12 @@ check("low battery warns once", alerts.check(buds(30)).isEmpty && alerts.check(b
 check("and again after a charge", alerts.check(buds(90)).isEmpty && alerts.check(buds(10)).count == 1)
 
 // Speed test
-let speed = Speed.read(Data(#"{"dl_throughput":93416688,"ul_throughput":2634098,"base_rtt":173.76,"dl_bytes_transferred":172894420,"ul_bytes_transferred":30605309}"#.utf8))
-check("speed is read", speed.map { Speed.text($0.down) + " " + Speed.text($0.up) } == "93 2.6" && speed?.delay == 174 && speed?.megabytesUsed == 203)
-check("a failed test has no speed", Speed.read(Data(#"{"error_code":-1009}"#.utf8)) == nil && Speed.read(Data()) == nil)
+var line = SpeedLine()
+check("an empty test has no speed", line.now == nil && line.overall == nil && line.total == 0)
+for i in 0...9 { line.add(i < 3 ? 0 : (i - 3) * 1_000_000, at: Double(i)) }   // a slow start, then 8 megabits a second
+check("the slow start is left out", line.overall == 8)
+check("a speed for each step", line.speeds.count == 9 && line.speeds.first == 0 && line.now == 8)
+check("speeds read right", SpeedLine.text(93.4) == "93" && SpeedLine.text(2.63) == "2.6")
 
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

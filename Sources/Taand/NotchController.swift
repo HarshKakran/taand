@@ -44,7 +44,6 @@ final class NotchHostingView: NSHostingView<NotchView> {
 final class NotchController: NSObject, NSApplicationDelegate {
     private let model = AppModel()
     private var watchers: [AnyObject] = []
-    private lazy var speedTester = SpeedTester(model: model)
     private lazy var whileOpen = PanelWatcher(model: model)
     private var monitors: [Any] = []
     private var panel: NotchPanel?
@@ -55,7 +54,7 @@ final class NotchController: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.alert = { [weak self] in self?.alert($0, page: $1) }
-        watchers = [ClipboardWatcher(model: model), CalendarWatcher(model: model), whileOpen, speedTester, Shortcut { [weak self] in self?.toggle() }]
+        watchers = [ClipboardWatcher(model: model), CalendarWatcher(model: model), whileOpen, SpeedTester(model: model), Shortcut { [weak self] in self?.toggle() }]
         place()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.place() }
@@ -74,9 +73,6 @@ final class NotchController: NSObject, NSApplicationDelegate {
             return event
         }) { monitors.append(m) }
     }
-
-    // Or a test would go on using data after Taand has quit.
-    func applicationWillTerminate(_ notification: Notification) { speedTester.stop() }
 
     /// Puts the panel on the screen with the notch, or the main one.
     private func place() {
