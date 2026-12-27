@@ -32,49 +32,90 @@ final class ClipboardWatcher {
     }
 }
 
-/// Asks macOS what is playing, in any app or browser. Only while the panel is
-/// open, so it costs nothing the rest of the time.
-///
-/// macOS keeps this in a private framework that answers only Apple's own
-/// programs, so the question goes through Apple's `osascript`. An update to
-/// macOS could close that door, and then the panel simply shows no music.
-@MainActor
-final class MusicWatcher {
-    private let model: AppModel
-    private var asking: Task<Void, Never>?
+/// Runs one of the Mac's own command line tools and returns what it prints.
+private func output(of tool: String, _ arguments: [String]) -> Data {
+    let process = Process(), out = Pipe()
+    process.executableURL = URL(fileURLWithPath: tool)
+    process.arguments = arguments
+    process.standardOutput = out
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return Data() }
+    return out.fileHandleForReading.readDataToEndOfFile()
+}
 
-    init(model: AppModel) { self.model = model }
+/// Asks what is playing and how full the batteries are. Only while the panel
+/// is open, so it costs nothing the rest of the time.
+@MainActor
+final class PanelWatcher {
+    private let model: AppModel
+    private var tasks: [Task<Void, Never>] = []
+
+    init(model: AppModel) {
+        self.model = model
+        model.music = { [weak self] in self?.send($0) }
+    }
 
     func panelChanged(open: Bool) {
-        asking?.cancel()
+        tasks.forEach { $0.cancel() }
         guard open else { return }
-        asking = Task { [model] in
+        tasks = [
+            keepAsking(every: 2, { Track.read(Self.music()) }) { [model] in
+                if model.track != $0 { model.track = $0 }
+            },
+            keepAsking(every: 30, {
+                Device.read(power: String(decoding: output(of: "/usr/bin/pmset", ["-g", "accps"]), as: UTF8.self),
+                            bluetooth: output(of: "/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"]))
+            }) { [model] in
+                if model.devices != $0 { model.devices = $0 }
+            },
+        ]
+    }
+
+    private func keepAsking<T: Sendable>(every seconds: Double, _ ask: @escaping @Sendable () -> T, then use: @escaping @MainActor (T) -> Void) -> Task<Void, Never> {
+        Task {
             while !Task.isCancelled {
-                let track = await Task.detached { Self.ask() }.value
-                if !Task.isCancelled, model.track != track { model.track = track }
-                try? await Task.sleep(for: .seconds(2))
+                let answer = await Task.detached { ask() }.value
+                if !Task.isCancelled { use(answer) }
+                try? await Task.sleep(for: .seconds(seconds))
             }
         }
     }
 
-    nonisolated private static let script = """
-        ObjC.import('Foundation')
-        $.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/MediaRemote.framework').load
-        const now = $.NSClassFromString('MRNowPlayingRequest')
-        const get = key => ObjC.unwrap(now.localNowPlayingItem.nowPlayingInfo.valueForKey('kMRMediaRemoteNowPlayingInfo' + key))
-        JSON.stringify({ title: get('Title'), artist: get('Artist'), isPlaying: now.localIsPlaying,
-                         app: ObjC.unwrap(now.localNowPlayingPlayerPath.client.displayName) })
-        """
-
-    nonisolated private static func ask() -> Track? {
-        let process = Process(), out = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-l", "JavaScript", "-e", script]
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        return Track.read(out.fileHandleForReading.readDataToEndOfFile())
+    private func send(_ command: MusicCommand) {
+        // Show the change at once. The next look corrects it if it didn't take.
+        if command == .playPause { model.track?.isPlaying.toggle() }
+        Task {
+            _ = await Task.detached { Self.music(command) }.value
+            if model.isOpen { panelChanged(open: true) }
+        }
     }
+
+    /// Sends a command if given one, or else prints what is playing.
+    ///
+    /// macOS keeps both in a private framework that answers only Apple's own
+    /// programs, so they go through Apple's `osascript`. An update to macOS
+    /// could close that door, and then the panel simply shows no music.
+    nonisolated private static func music(_ command: MusicCommand? = nil) -> Data {
+        output(of: "/usr/bin/osascript", ["-l", "JavaScript", "-e", script] + (command.map { ["\($0.rawValue)"] } ?? []))
+    }
+
+    nonisolated private static let script = """
+        function run(argv) {
+          ObjC.import('Foundation')
+          $.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/MediaRemote.framework').load
+          if (argv.length) {
+            ObjC.bindFunction('MRMediaRemoteSendCommand', ['bool', ['int', 'id']])
+            $.MRMediaRemoteSendCommand(Number(argv[0]), $())
+            // It is sent in the background, so don't quit before it has left.
+            $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.3))
+            return
+          }
+          const now = $.NSClassFromString('MRNowPlayingRequest')
+          const get = key => ObjC.unwrap(now.localNowPlayingItem.nowPlayingInfo.valueForKey('kMRMediaRemoteNowPlayingInfo' + key))
+          return JSON.stringify({ title: get('Title'), artist: get('Artist'), isPlaying: now.localIsPlaying,
+                                  app: ObjC.unwrap(now.localNowPlayingPlayerPath.client.displayName) })
+        }
+        """
 }
 
 /// Reads the calendars set up in the Mac's own Calendar app. It asks for

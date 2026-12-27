@@ -94,5 +94,18 @@ check("playing track", track(#"{"title":"Song","artist":"Band","app":"Brave","is
 check("artist may be missing", track(#"{"title":"Song","isPlaying":false}"#)?.isPlaying == false)
 check("nothing on is fine", track("") == nil && track("null") == nil && track(#"{"title":"","isPlaying":true}"#) == nil)
 
+// Batteries
+let power = """
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=23396451)\t80%; AC attached; not charging present: true
+ -Buds (Pro) (id=26678172)\t15%; discharging present: true
+"""
+let paired = Data(#"{"SPBluetoothDataType":[{"device_connected":[{"Buds (Pro)":{"device_minorType":"Headset"}},{"Keys":{"device_minorType":"Keyboard"}}],"device_not_connected":[{"Old mouse":{}}]}]}"#.utf8)
+let devices = Device.read(power: power, bluetooth: paired)
+check("this Mac, then connected devices", devices.map(\.name) == ["This Mac", "Buds (Pro)", "Keys"])
+check("levels are read, or left empty", devices.map(\.percent) == [80, 15, nil])
+check("kind and state are read", devices[1].kind == "Headset" && devices[1].isLow && devices[0].isCharging)
+check("no output is fine", Device.read(power: "", bluetooth: Data()).isEmpty)
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

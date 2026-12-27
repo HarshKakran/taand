@@ -93,8 +93,9 @@ struct OpenPanel: View {
             .frame(height: model.notchSize.height)
 
             HStack(spacing: 8) {
-                MeetingTile(model: model)
-                if let track = model.track { MusicTile(track: track) }
+                // With no meeting to show, the song gets the wider half.
+                MeetingTile(model: model).frame(maxWidth: model.meeting == nil && model.track != nil ? 172 : .infinity)
+                if let track = model.track { MusicTile(model: model, track: track) }
             }
             .frame(height: 46)
 
@@ -102,6 +103,7 @@ struct OpenPanel: View {
                 switch model.page {
                 case .copied: CopiedList(model: model)
                 case .shelf: ShelfRow(model: model, dropping: model.isDropping)
+                case .batteries: BatteryRow(devices: model.devices)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -125,7 +127,7 @@ struct PressStyle: ButtonStyle {
 
 /// A symbol beside two lines of text, on a soft card.
 struct Tile<Trailing: View>: View {
-    var symbol: String
+    var symbol: String?
     var tint: Color
     var title: String
     var detail: String
@@ -133,7 +135,9 @@ struct Tile<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(tint).frame(width: 18)
+            if let symbol {
+                Image(systemName: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(tint).frame(width: 18)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).fontWeight(.semibold)
                 Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
@@ -169,20 +173,80 @@ struct MeetingTile: View {
         } else {
             Button { model.askForCalendar() } label: {
                 Tile(symbol: "calendar.badge.plus", tint: .orange, title: "Next meeting",
-                     detail: model.calendarAccess == .notAsked ? "Allow calendar access" : "Access is off. Open Settings") {}
+                     detail: model.calendarAccess == .notAsked ? "Allow calendar" : "Open Settings") {}
             }
         }
     }
 }
 
 struct MusicTile: View {
+    var model: AppModel
     var track: Track
 
     var body: some View {
-        Tile(symbol: track.isPlaying ? "waveform" : "pause.fill", tint: track.isPlaying ? .orange : .secondary,
-             title: track.title, detail: track.artist ?? track.app ?? "") {}
-            .symbolEffect(.variableColor.iterative, isActive: track.isPlaying)
-            .help([track.title, track.artist, track.app].compactMap { $0 }.joined(separator: "\n"))
+        Tile(symbol: nil, tint: .white, title: track.title, detail: track.artist ?? track.app ?? "") {
+            HStack(spacing: 0) {
+                button("backward.fill", "Previous", .previous)
+                button(track.isPlaying ? "pause.fill" : "play.fill", track.isPlaying ? "Pause" : "Play", .playPause, size: 16)
+                button("forward.fill", "Next", .next)
+            }
+        }
+        .help([track.title, track.artist, track.app].compactMap { $0 }.joined(separator: "\n"))
+    }
+
+    private func button(_ symbol: String, _ name: String, _ command: MusicCommand, size: CGFloat = 12) -> some View {
+        Button { model.music(command) } label: {
+            Image(systemName: symbol).font(.system(size: size)).frame(width: 28, height: 32).contentShape(Rectangle())
+        }
+        .help(name)
+        .accessibilityLabel(name)
+    }
+}
+
+/// A ring for each device, filled as far as its battery is.
+struct BatteryRow: View {
+    var devices: [Device]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(devices) { device in
+                    VStack(spacing: 4) {
+                        ZStack {
+                            Circle().stroke(.white.opacity(0.14), lineWidth: 4)
+                            Circle().trim(from: 0, to: CGFloat(device.percent ?? 0) / 100)
+                                .stroke(device.isLow ? Color.red : .orange, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            Image(systemName: symbol(device.kind)).font(.system(size: 16))
+                        }
+                        .frame(width: 46, height: 46)
+                        .padding(2)
+                        HStack(spacing: 2) {
+                            if device.isCharging { Image(systemName: "bolt.fill").font(.system(size: 9)) }
+                            Text(device.percent.map { "\($0)%" } ?? "No reading").monospacedDigit()
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        Text(device.name).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    .frame(width: 84)
+                    .help(device.percent == nil ? "\(device.name) doesn't share its battery level" : device.name)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    private func symbol(_ kind: String) -> String {
+        switch kind {
+        case "Mac": return "laptopcomputer"
+        case "Headset", "Headphones": return "headphones"
+        case "Keyboard": return "keyboard"
+        case "Mouse": return "computermouse"
+        case "Gamepad": return "gamecontroller"
+        case "Mobile Phone": return "iphone"
+        case "Speaker": return "hifispeaker"
+        default: return "dot.radiowaves.right"
+        }
     }
 }
 

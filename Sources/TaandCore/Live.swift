@@ -53,11 +53,49 @@ public struct Track: Equatable, Decodable {
     public let title: String
     public let artist: String?
     public let app: String?
-    public let isPlaying: Bool
+    public var isPlaying: Bool
 
     /// Reads one line from the now-playing script. Nil when nothing is on.
     public static func read(_ json: Data) -> Track? {
         guard let t = try? JSONDecoder().decode(Track.self, from: json), !t.title.isEmpty else { return nil }
         return t
+    }
+}
+
+/// The numbers macOS uses for each playback command.
+public enum MusicCommand: Int { case playPause = 2, next = 4, previous = 5 }
+
+/// This Mac or a connected Bluetooth device. `percent` is nil when the device
+/// doesn't tell macOS its battery level.
+public struct Device: Equatable, Identifiable {
+    public let name: String
+    public let kind: String
+    public let percent: Int?
+    public let isCharging: Bool
+    public var id: String { name }
+    public var isLow: Bool { !isCharging && (percent ?? 100) <= 20 }
+
+    private static let line = try! NSRegularExpression(pattern: #"^ -(.+) \(id=\d+\)\s+(\d+)%; ([^;]+)"#, options: .anchorsMatchLines)
+
+    /// `power` is what `pmset -g accps` prints, which has every battery level.
+    /// `bluetooth` is `system_profiler SPBluetoothDataType -json`, which adds
+    /// what kind each device is, and those that give no level.
+    public static func read(power: String, bluetooth: Data) -> [Device] {
+        let root = (try? JSONSerialization.jsonObject(with: bluetooth)) as? [String: Any]
+        let info = (root?["SPBluetoothDataType"] as? [[String: Any]])?.first
+        var kinds: [String: String] = [:]
+        for entry in info?["device_connected"] as? [[String: [String: Any]]] ?? [] {
+            for (name, about) in entry { kinds[name] = about["device_minorType"] as? String ?? "" }
+        }
+        var devices = line.matches(in: power, range: NSRange(power.startIndex..., in: power)).map { m in
+            let part = (1...3).map { i in Range(m.range(at: i), in: power).map { String(power[$0]) } ?? "" }
+            let isMac = part[0].hasPrefix("InternalBattery")
+            return Device(name: isMac ? "This Mac" : part[0], kind: isMac ? "Mac" : kinds[part[0]] ?? "",
+                          percent: Int(part[1]), isCharging: !part[2].hasPrefix("discharging"))
+        }
+        for (name, kind) in kinds.sorted(by: { $0.key < $1.key }) where !devices.contains(where: { $0.name == name }) {
+            devices.append(Device(name: name, kind: kind, percent: nil, isCharging: false))
+        }
+        return devices
     }
 }

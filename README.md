@@ -9,7 +9,8 @@ of the way.
 | Copied | Keeps the text you copy for a day, up to 30 items. Click one to copy it again. |
 | Shelf | Drag files onto the notch, then drag them out somewhere else. It points at your files and never copies them. |
 | Next meeting | Shows a countdown, and a Join button for Zoom, Meet, Teams and Webex links. |
-| Music | Shows what's playing in any app or browser. |
+| Music | Shows what's playing in any app or browser, with previous, play/pause and next. |
+| Batteries | Shows how full this Mac and each connected Bluetooth device is, if the device says. |
 
 Closed, it stays exactly the size of the notch. Screens without a notch get a
 drawn one.
@@ -44,7 +45,7 @@ There is no Dock icon. Quit with the power button in the open panel.
 ## Status
 
 Builds and runs on macOS 27 with the Command Line Tools alone. The rules in
-`TaandCore` have 41 checks: `swift run taand-check`.
+`TaandCore` have 45 checks: `swift run taand-check`.
 
 ## Privacy
 
@@ -61,15 +62,14 @@ app marking them: a password copied from a plain note is kept like other text.
 - `Sources/Taand/NotchController.swift` places one see-through panel that never
   changes size. Only the shape drawn inside it does, which keeps the edges steady.
 - It uses public Apple APIs, except for music. macOS keeps that in a private
-  framework that answers only Apple's own programs, so `MusicWatcher` asks
+  framework that answers only Apple's own programs, so `PanelWatcher` asks
   through `osascript` while the panel is open. A macOS update could break it.
 - Views keep no `@State`: since the macOS 27 SDK it needs full Xcode.
 
 ## Left to do
 
-1. Playback buttons.
-2. A keyboard shortcut, start at login, images in Copied, a choice of screen.
-3. A way for scripts to put a line in the notch, such as a finished build.
+1. A keyboard shortcut, start at login, images in Copied, a choice of screen.
+2. A way for scripts to put a line in the notch, such as a finished build.
 
 ## Projects that already do this
 

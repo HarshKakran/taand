@@ -44,7 +44,7 @@ final class NotchHostingView: NSHostingView<NotchView> {
 final class NotchController: NSObject, NSApplicationDelegate {
     private let model = AppModel()
     private var watchers: [AnyObject] = []
-    private lazy var music = MusicWatcher(model: model)
+    private lazy var whileOpen = PanelWatcher(model: model)
     private var monitors: [Any] = []
     private var panel: NotchPanel?
     private var layout: NotchLayout?
@@ -136,7 +136,7 @@ final class NotchController: NSObject, NSApplicationDelegate {
         if model.isOpen != gate.isOpen {
             model.now = Date()
             model.isOpen = gate.isOpen
-            music.panelChanged(open: gate.isOpen)
+            whileOpen.panelChanged(open: gate.isOpen)
         }
     }
 }

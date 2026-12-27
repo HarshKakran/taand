@@ -3,11 +3,12 @@ import TaandCore
 import Observation
 
 enum Page: String, CaseIterable {
-    case copied = "Copied", shelf = "Shelf"
+    case copied = "Copied", shelf = "Shelf", batteries = "Batteries"
     var symbol: String {
         switch self {
         case .copied: return "doc.on.clipboard"
         case .shelf: return "tray"
+        case .batteries: return "battery.75percent"
         }
     }
 }
@@ -23,6 +24,7 @@ final class AppModel {
     var clipboard = ClipboardHistory()
     var shelf = Shelf()
     var track: Track?
+    var devices: [Device] = []
     var meeting: Meeting?
     var calendarAccess: CalendarAccess = .notAsked
 
@@ -32,6 +34,7 @@ final class AppModel {
     var justCopied: UUID?
 
     @ObservationIgnored var askForCalendar: () -> Void = {}
+    @ObservationIgnored var music: (MusicCommand) -> Void = { _ in }
 
     func copy(_ clip: Clip) {
         NSPasteboard.general.clearContents()
