@@ -50,8 +50,8 @@ struct NotchView: View {
             .allowsHitTesting(model.isOpen)
             .accessibilityHidden(!model.isOpen)
             .frame(width: size.width, height: size.height, alignment: .top)
-            .background(shape.fill(.black))
             .clipShape(shape)
+            .background { Backdrop(shape: shape, isOpen: model.isOpen, notchHeight: model.notchSize.height) }
             // Registered while closed too, so it is ready when a file arrives.
             .contentShape(Rectangle())
             .dropDestination(for: URL.self) { urls, _ in
@@ -61,6 +61,28 @@ struct NotchView: View {
             .animation(motion, value: model.isOpen)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Black while closed, to match the notch. Open, it is Liquid Glass that
+/// darkens towards the top, so the cut-out still blends in, and stays dark
+/// enough for white text over a white window. Before macOS 26 it is all black.
+struct Backdrop: View {
+    var shape: NotchShape
+    var isOpen: Bool
+    var notchHeight: CGFloat
+
+    var body: some View {
+        if #available(macOS 26, *) {
+            ZStack {
+                if isOpen { Color.clear.glassEffect(.regular.tint(.black.opacity(0.45)), in: shape) }
+                shape.fill(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.85), location: notchHeight / NotchLayout.openSize.height),
+                                                  .init(color: .black.opacity(0.3), location: 0.42)], startPoint: .top, endPoint: .bottom))
+                shape.fill(.black).opacity(isOpen ? 0 : 1)
+            }
+        } else {
+            shape.fill(.black)
+        }
     }
 }
 

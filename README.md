@@ -14,7 +14,8 @@ where you put things up out of the way.
 | Focus timer | Counts down 5, 15, 25 or 50 minutes, then opens with a sound. |
 | Settings | Start at login, calendar access, and Quit. |
 
-Closed, it stays exactly the size of the notch. Screens without a notch get a
+Open, it is Liquid Glass on macOS 26 and later, and black before that. Closed,
+it stays exactly the size of the notch. Screens without a notch get a
 drawn one.
 
 ## Run it
