@@ -56,8 +56,8 @@ final class Shortcut {
 }
 
 /// Runs one of the Mac's own command line tools and returns what it prints.
-private func output(of tool: String, _ arguments: [String]) -> Data {
-    let process = Process(), out = Pipe()
+private func output(of tool: String, _ arguments: [String], in process: Process = Process()) -> Data {
+    let out = Pipe()
     process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = arguments
     process.standardOutput = out
@@ -176,6 +176,40 @@ final class PanelWatcher {
                                   app: ObjC.unwrap(client.displayName), player: ObjC.unwrap(client.bundleIdentifier) })
         }
         """
+}
+
+/// Measures the internet connection with Apple's own `networkQuality`, only
+/// when asked. A test uses as much data as the line can carry in ten seconds.
+@MainActor
+final class SpeedTester {
+    nonisolated static let seconds = 10
+    private let model: AppModel
+    private var process: Process?
+
+    init(model: AppModel) {
+        self.model = model
+        model.startSpeedTest = { [weak self] in self?.start() }
+        model.stopSpeedTest = { [weak self] in self?.stop() }
+    }
+
+    private func start() {
+        guard process == nil else { return }
+        let process = Process()
+        self.process = process
+        model.speedTest = .running(since: Date())
+        Task {
+            let answer = await Task.detached { output(of: "/usr/bin/networkQuality", ["-c", "-M", "\(Self.seconds)"], in: process) }.value
+            guard self.process === process else { return }   // stopped
+            self.process = nil
+            model.speedTest = Speed.read(answer).map { .done($0) } ?? .failed
+        }
+    }
+
+    func stop() {
+        if process?.isRunning == true { process?.terminate() }
+        process = nil
+        model.speedTest = .notRun
+    }
 }
 
 /// Reads the calendars set up in the Mac's own Calendar app. It asks for

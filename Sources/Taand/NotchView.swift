@@ -93,7 +93,7 @@ struct OpenPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             // The camera hides the middle of this row, so it stays at the edges.
             HStack(spacing: 2) {
-                tab(.copied); tab(.shelf); tab(.batteries)
+                tab(.copied); tab(.shelf); tab(.batteries); tab(.speed)
                 Spacer()
                 if let focus = model.focus {
                     Text(timerInterval: Date()...max(Date(), focus.end), countsDown: true)
@@ -121,6 +121,7 @@ struct OpenPanel: View {
                 case .copied: CopiedList(model: model)
                 case .shelf: ShelfRow(model: model, dropping: model.isDropping)
                 case .batteries: BatteryRow(devices: model.devices)
+                case .speed: SpeedPage(model: model)
                 case .focus: FocusPage(model: model)
                 case .settings: SettingsPage(model: model)
                 }
@@ -139,7 +140,7 @@ struct OpenPanel: View {
     private func tab(_ page: Page) -> some View {
         Button { model.page = page } label: {
             Image(systemName: page.symbol)
-                .frame(width: 34, height: 22)
+                .frame(width: 28, height: 22)   // four fit beside the camera
                 .opacity(model.page == page ? 1 : 0.5)
                 .background(Capsule().fill(.white.opacity(model.page == page ? 0.16 : 0)))
                 .contentShape(Capsule())
@@ -355,6 +356,51 @@ struct Pill: View {
                 .padding(.horizontal, 11).padding(.vertical, 4)
                 .background(Capsule().fill(isOn ? Color.orange : .white.opacity(0.14)))
         }
+    }
+}
+
+struct SpeedPage: View {
+    var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 9) {
+            switch model.speedTest {
+            case .notRun:
+                Text("How fast is the internet right now?")
+                start("Start test")
+                note("Takes about \(SpeedTester.seconds) seconds. On a fast line it can use over 100 MB.")
+            case .running(let since):
+                Text("Measuring…")
+                TimelineView(.periodic(from: since, by: 0.25)) {
+                    Bar(filled: $0.date.timeIntervalSince(since) / Double(SpeedTester.seconds + 1), color: .orange).frame(width: 220)
+                }
+                Pill("Stop") { model.stopSpeedTest() }
+            case .done(let speed):
+                HStack(spacing: 34) {
+                    figure("arrow.down", "Download", speed.down)
+                    figure("arrow.up", "Upload", speed.up)
+                }
+                note((speed.delay.map { "\($0) ms delay · " } ?? "") + "\(speed.megabytesUsed) MB used")
+                start("Test again")
+            case .failed:
+                Text("The test didn't work. Are you online?")
+                start("Try again")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func start(_ text: String) -> some View { Pill(text, isOn: true) { model.startSpeedTest() } }
+    private func note(_ text: String) -> some View { Text(text).font(.system(size: 11)).foregroundStyle(.white.opacity(0.65)) }
+
+    private func figure(_ symbol: String, _ name: String, _ megabits: Double) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: symbol).foregroundStyle(.orange)
+            Text(Speed.text(megabits)).font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit()
+            Text("Mbps").font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(name) \(Speed.text(megabits)) megabits a second")
     }
 }
 

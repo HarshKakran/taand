@@ -164,3 +164,24 @@ public enum AlbumArt {
         plain(s ?? "").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
     }
 }
+
+/// What Apple's `networkQuality -c` measured.
+public struct Speed: Equatable {
+    public let down: Double          // megabits a second
+    public let up: Double
+    public let delay: Int?           // milliseconds, with the line idle
+    public let megabytesUsed: Int
+
+    public static func read(_ json: Data) -> Speed? {
+        struct Answer: Decodable {
+            let dl_throughput, ul_throughput: Double
+            let base_rtt, dl_bytes_transferred, ul_bytes_transferred: Double?
+        }
+        guard let a = try? JSONDecoder().decode(Answer.self, from: json), a.dl_throughput > 0 else { return nil }
+        return Speed(down: a.dl_throughput / 1e6, up: a.ul_throughput / 1e6, delay: a.base_rtt.map { Int($0.rounded()) },
+                     megabytesUsed: Int((((a.dl_bytes_transferred ?? 0) + (a.ul_bytes_transferred ?? 0)) / 1e6).rounded()))
+    }
+
+    /// One decimal for slow lines, none for fast ones.
+    public static func text(_ megabits: Double) -> String { String(format: megabits < 10 ? "%.1f" : "%.0f", megabits) }
+}
