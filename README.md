@@ -72,7 +72,7 @@ app marking them: a password copied from a plain note is kept like other text.
 - It uses public Apple APIs, except for music. macOS keeps that in a private
   framework that answers only Apple's own programs, so `PanelWatcher` asks
   through `osascript` while the panel is open. A macOS update could break it.
-- The bars behind the song are drawn from waves, not from the sound itself.
+- The waves behind the song are only an animation. They don't follow the sound.
 - Views keep no `@State`: since the macOS 27 SDK it needs full Xcode.
 
 ## Left to do

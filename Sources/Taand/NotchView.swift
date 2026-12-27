@@ -225,8 +225,8 @@ struct SongCard: View {
     private func clock(_ seconds: Double) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
 }
 
-/// Bars that sway while music plays. They are drawn from a few waves, not from
-/// the sound itself, which would need permission to record the Mac's audio.
+/// Waves that flow while music plays. They don't follow the sound
+/// itself, which would need permission to record the Mac's audio.
 struct Visualizer: View {
     var isMoving: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -234,14 +234,20 @@ struct Visualizer: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !isMoving || reduceMotion)) { time in
             Canvas { canvas, size in
-                let t = time.date.timeIntervalSinceReferenceDate, step = 7.0
-                for i in 0..<Int(size.width / step) + 1 {
-                    let x = Double(i)
-                    let wave = sin(t * 3.1 + x * 0.55) + sin(t * 5.3 - x * 0.9) * 0.7 + sin(t * 7.7 + x * 2.3) * 0.5
-                    let height = size.height * (isMoving ? 0.12 + 0.68 * pow((wave + 2.2) / 4.4, 1.6) : 0.08)
-                    canvas.fill(Path(roundedRect: CGRect(x: x * step, y: size.height - height, width: 4, height: height + 4), cornerRadius: 2),
-                                with: .linearGradient(Gradient(colors: [.white.opacity(0.26), .white.opacity(0.05)]),
-                                                      startPoint: CGPoint(x: 0, y: size.height - height), endPoint: CGPoint(x: 0, y: size.height)))
+                let t = time.date.timeIntervalSinceReferenceDate
+                // Back to front: how fast, how long, how high it sits, how solid.
+                for (speed, length, level, solid) in [(0.9, 210.0, 0.62, 0.10), (-1.3, 150.0, 0.48, 0.12), (1.9, 110.0, 0.34, 0.16)] {
+                    let swell = isMoving ? size.height * (0.13 + 0.05 * sin(t * 1.7 + length)) : 2
+                    var wave = Path()
+                    wave.move(to: CGPoint(x: 0, y: size.height))
+                    for x in stride(from: 0.0, through: size.width + 4, by: 4) {
+                        let turn = x / length * 2 * .pi + t * speed * 1.6
+                        let y = size.height * (1 - level) + swell * (sin(turn) + 0.35 * sin(turn * 2.3 + t))
+                        wave.addLine(to: CGPoint(x: x, y: y))
+                    }
+                    wave.addLine(to: CGPoint(x: size.width + 4, y: size.height))
+                    canvas.fill(wave, with: .linearGradient(Gradient(colors: [.white.opacity(solid * 1.7), .white.opacity(solid * 0.3)]),
+                                                            startPoint: CGPoint(x: 0, y: size.height * (1 - level) - swell), endPoint: CGPoint(x: 0, y: size.height)))
                 }
             }
         }
