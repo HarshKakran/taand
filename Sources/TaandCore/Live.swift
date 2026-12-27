@@ -126,3 +126,41 @@ public struct LowBatteryAlerts {
         return devices.filter { $0.kind != "Mac" && $0.isLow && warned.insert($0.name).inserted }
     }
 }
+
+/// Finds a song's cover with Apple's public iTunes search.
+public enum AlbumArt {
+    public static func search(for track: Track) -> URL? {
+        guard let artist = track.artist, !artist.isEmpty else { return nil }
+        var url = URLComponents(string: "https://itunes.apple.com/search")!
+        url.queryItems = [URLQueryItem(name: "term", value: "\(artist) \(plain(track.title))"),
+                          URLQueryItem(name: "entity", value: "song"), URLQueryItem(name: "limit", value: "10")]
+        return url.url
+    }
+
+    /// The cover of the first result that has both the same song and artist.
+    /// No cover is better than a wrong one.
+    public static func cover(in answer: Data, for track: Track) -> URL? {
+        struct Answer: Decodable { let results: [Song] }
+        struct Song: Decodable { let trackName: String?; let artistName: String?; let artworkUrl100: String? }
+        let songs = (try? JSONDecoder().decode(Answer.self, from: answer))?.results ?? []
+        let match = songs.first { same($0.trackName, track.title) && same($0.artistName, track.artist) }
+        guard let small = match?.artworkUrl100,
+              let url = URL(string: small.replacingOccurrences(of: "100x100", with: "300x300")),
+              url.scheme == "https", url.host?.hasSuffix(".mzstatic.com") == true else { return nil }
+        return url
+    }
+
+    /// Without "(Album Version)" and the like, which differ between services.
+    private static func plain(_ s: String) -> String {
+        let cut = s.replacingOccurrences(of: #"\s*[(\[].*?[)\]]"#, with: "", options: .regularExpression)
+        return cut.isEmpty ? s : cut
+    }
+
+    private static func same(_ a: String?, _ b: String?) -> Bool {
+        let (a, b) = (letters(a), letters(b))
+        return !a.isEmpty && !b.isEmpty && (a.contains(b) || b.contains(a))
+    }
+    private static func letters(_ s: String?) -> String {
+        plain(s ?? "").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
+    }
+}

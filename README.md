@@ -9,10 +9,10 @@ where you put things up out of the way.
 | Copied | Keeps the text and images you copy for a day, up to 30 items. Click one to copy it again, or pin it to keep it until you quit Taand. |
 | Shelf | Drag files onto the notch, then drag them out somewhere else. It points at your files and never copies them. One click sends them all with AirDrop. |
 | Next meeting | Shows a countdown, and a Join button for Zoom, Meet, Teams and Webex links. |
-| Music | Shows what's playing in any app or browser, with the time and previous, play/pause and next. |
+| Music | Shows what's playing in any app or browser, with its cover, the time, and previous, play/pause and next. |
 | Batteries | Shows how full this Mac and each connected Bluetooth device is, if the device says. Opens for a few seconds when a device other than the Mac drops to 20%. |
 | Focus timer | Counts down 5, 15, 25 or 50 minutes, then opens with a sound. |
-| Settings | Start at login, calendar access, and Quit. |
+| Settings | Start at login, album art lookup, and Quit. |
 
 Open, it is Liquid Glass on macOS 26 and later, and black before that. Closed,
 it stays exactly the size of the notch. Screens without a notch get a
@@ -37,9 +37,9 @@ to the older one, which Apple is retiring. Move that folder elsewhere to fix it.
 
 There is no Dock icon. Quit from the gear in the open panel.
 
-- **Calendar:** press "Allow calendar" under the gear. It reads the
-  Mac's own Calendar app, so a Google calendar shows only once that account is
-  added in System Settings under Internet Accounts.
+- **Calendar:** press "Show my next meeting" on the calendar card and allow
+  access. It reads the Mac's own Calendar app, so a Google calendar shows only
+  once that account is added in System Settings under Internet Accounts.
 - **Clipboard:** newer macOS versions may ask whether Taand can paste from
   other apps. The Copied list needs a yes.
 - Start the bundled app, not `swift run Taand`. Without the bundle, macOS has
@@ -48,12 +48,17 @@ There is no Dock icon. Quit from the gear in the open panel.
 ## Status
 
 Builds and runs on macOS 27 with the Command Line Tools alone. The rules in
-`TaandCore` have 56 checks: `swift run taand-check`.
+`TaandCore` have 61 checks: `swift run taand-check`.
 
 ## Privacy
 
-It makes no network requests and saves nothing to disk. Copies that password
-managers mark as private are skipped before they are read. That relies on the
+It saves nothing you copy or park to disk, and goes online for one thing only:
+album covers. For that it sends a song's title and artist to Apple's iTunes
+search, once a song while the panel is open. It never does so for a plain
+browser tab, whose title may be any page or video. The gear has a switch to turn
+it off.
+
+Copies that password managers mark as private are skipped before they are read. That relies on the
 app marking them: a password copied from a plain note is kept like other text.
 
 ## How it's put together
@@ -67,7 +72,7 @@ app marking them: a password copied from a plain note is kept like other text.
 - It uses public Apple APIs, except for music. macOS keeps that in a private
   framework that answers only Apple's own programs, so `PanelWatcher` asks
   through `osascript` while the panel is open. A macOS update could break it.
-  Album art isn't handed over this way, so the song card uses the player's icon.
+- The bars behind the song are drawn from waves, not from the sound itself.
 - Views keep no `@State`: since the macOS 27 SDK it needs full Xcode.
 
 ## Left to do

@@ -28,6 +28,10 @@ final class AppModel {
     var shelf = Shelf()
     var track: Track?
     var devices: [Device] = []
+    var cover: Picture?
+    var findsCovers = UserDefaults.standard.object(forKey: "findsCovers") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(findsCovers, forKey: "findsCovers"); if !findsCovers { cover = nil } }
+    }
     var meeting: Meeting?
     var focus: FocusSession?
     /// A line shown across the open panel, such as a low battery.

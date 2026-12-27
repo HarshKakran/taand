@@ -5,7 +5,7 @@ import Foundation
 
 /// Where things sit on screen. AppKit coordinates: y grows upwards.
 public struct NotchLayout: Equatable {
-    public static let openSize = CGSize(width: 460, height: 270)
+    public static let openSize = CGSize(width: 460, height: 254)
 
     public let screen: CGRect
     public let notch: CGSize

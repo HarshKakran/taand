@@ -111,6 +111,15 @@ check("playing track", track(#"{"title":"Song","artist":"Band","app":"Brave","is
 check("artist may be missing", track(#"{"title":"Song","isPlaying":false}"#)?.isPlaying == false)
 let timed = track(#"{"title":"Song","isPlaying":true,"duration":200,"elapsed":10,"measuredAt":1800000000,"rate":1}"#)
 check("position counts on, up to the end", timed?.position(now: mins(1)) == 70 && timed?.position(now: mins(9)) == 200)
+let wanted = track(#"{"title":"Song (Album Version)","artist":"Bänd","isPlaying":true}"#)!
+func cover(_ song: String, _ artist: String, _ art: String = "https://a.mzstatic.com/x/100x100bb.jpg") -> String? {
+    AlbumArt.cover(in: Data(#"{"results":[{"trackName":"\#(song)","artistName":"\#(artist)","artworkUrl100":"\#(art)"}]}"#.utf8), for: wanted)?.absoluteString
+}
+check("cover is found, larger", cover("Song", "Band") == "https://a.mzstatic.com/x/300x300bb.jpg")
+check("wrong song or artist has no cover", cover("Other", "Band") == nil && cover("Song", "Someone") == nil)
+check("covers come only from Apple", cover("Song", "Band", "https://example.com/100x100.jpg") == nil)
+check("no artist, no search", AlbumArt.search(for: track(#"{"title":"Video","isPlaying":true}"#)!) == nil)
+check("search leaves out the brackets", AlbumArt.search(for: wanted)?.absoluteString.contains("Album") == false)
 check("nothing on is fine", track("") == nil && track("null") == nil && track(#"{"title":"","isPlaying":true}"#) == nil)
 
 // Batteries

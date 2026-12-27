@@ -73,6 +73,7 @@ final class PanelWatcher {
     private let model: AppModel
     private var tasks: [Task<Void, Never>] = []
     private var alerts = LowBatteryAlerts()
+    private var searched: String?
     private var alertTask: Task<Void, Never>?
 
     init(model: AppModel) {
@@ -86,10 +87,12 @@ final class PanelWatcher {
 
     func panelChanged(open: Bool) {
         tasks.forEach { $0.cancel() }
+        if !open, model.cover == nil { searched = nil }   // try again next time
         guard open else { return }
         tasks = [
-            keepAsking(every: 2, { Track.read(Self.music()) }) { [model] in
+            keepAsking(every: 2, { Track.read(Self.music()) }) { [weak self, model] in
                 if model.track != $0 { model.track = $0 }
+                self?.findCover()
             },
             keepAsking(every: 30, {
                 Device.read(power: Self.power(), bluetooth: output(of: "/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"]))
@@ -111,6 +114,28 @@ final class PanelWatcher {
                 try? await Task.sleep(for: .seconds(seconds))
             }
         }
+    }
+
+    /// The only thing Taand ever sends out: a song's title and artist, once a
+    /// song. Never for a browser, where a title may be any page or video.
+    private func findCover() {
+        guard model.findsCovers else { searched = nil; return }
+        let song = model.track.map { "\($0.title)\n\($0.artist ?? "")" }
+        guard song != searched else { return }
+        searched = song
+        model.cover = nil
+        guard let track = model.track, let player = track.player, !Self.browsers().contains(player),
+              let search = AlbumArt.search(for: track) else { return }
+        Task {
+            let web = URLSession(configuration: .ephemeral)
+            guard let (answer, _) = try? await web.data(from: search), let url = AlbumArt.cover(in: answer, for: track),
+                  let (data, _) = try? await web.data(from: url), let image = Thumbnail.small(data), searched == song else { return }
+            model.cover = Picture(image)
+        }
+    }
+
+    private static func browsers() -> [String] {
+        NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).compactMap { Bundle(url: $0)?.bundleIdentifier }
     }
 
     private func send(_ command: MusicCommand) {
