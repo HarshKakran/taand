@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 import TaandCore
 
@@ -13,13 +16,11 @@ func mins(_ m: Double) -> Date { t0.addingTimeInterval(m * 60) }
 // Geometry, with a 14-inch MacBook Pro's numbers
 let mac = NotchLayout(screen: CGRect(x: 0, y: 0, width: 1512, height: 982), leftArea: 663, rightArea: 664, topInset: 32, menuBarHeight: 33)
 check("real notch is found", mac.hasRealNotch && mac.notch == CGSize(width: 185, height: 32))
-check("closed shape matches the notch", mac.closedSize(live: false).width == 185)
-check("wings are added when live", mac.closedSize(live: true).width == 185 + 108)
 check("window touches the top edge", mac.windowRect.maxY == 982 && mac.windowRect.midX == 756)
 check("window holds the open panel", mac.windowRect.width >= NotchLayout.openSize.width)
-check("pointer on the top edge counts", mac.hotRect(open: false, live: false).contains(CGPoint(x: 756, y: 982)))
-check("pointer beside the notch doesn't", !mac.hotRect(open: false, live: false).contains(CGPoint(x: 600, y: 975)))
-check("open area is larger", mac.hotRect(open: true, live: false).contains(CGPoint(x: 600, y: 850)))
+check("pointer on the top edge counts", mac.hotRect(open: false).contains(CGPoint(x: 756, y: 982)))
+check("pointer beside the notch doesn't", !mac.hotRect(open: false).contains(CGPoint(x: 600, y: 975)))
+check("open area is larger", mac.hotRect(open: true).contains(CGPoint(x: 600, y: 850)))
 let ext = NotchLayout(screen: CGRect(x: 1512, y: -200, width: 2560, height: 1440), leftArea: nil, rightArea: nil, topInset: 0, menuBarHeight: 24)
 check("plain screen gets a drawn notch", !ext.hasRealNotch && ext.notch.height == 24)
 check("second screen's offset is kept", ext.windowRect.midX == 2792 && ext.windowRect.maxY == 1240)
@@ -64,16 +65,6 @@ check("missing files drop off", shelf.files == [b])
 shelf.add((0..<20).map { URL(fileURLWithPath: "/tmp/\($0)") })
 check("shelf is capped", shelf.files.count == 12)
 
-// Quit apps
-var quits = QuitHistory()
-func app(_ n: String) -> QuitApp { QuitApp(bundleID: n, name: n, location: a, quitAt: t0) }
-["a", "b", "a"].forEach { quits.quit(app($0)) }
-check("latest quit first, once", quits.apps.map(\.name) == ["a", "b"])
-quits.launched("a")
-check("a reopened app leaves the list", quits.apps.map(\.name) == ["b"])
-(0..<9).forEach { quits.quit(app("q\($0)")) }
-check("quit list is capped", quits.apps.count == 6)
-
 // Meetings
 let allDay = Meeting(title: "Holiday", start: mins(-60), end: mins(900), isAllDay: true)
 let no = Meeting(title: "Declined", start: mins(1), end: mins(30), declined: true)
@@ -87,7 +78,6 @@ check("empty calendar is fine", Meeting.next(in: [], now: t0) == nil)
 check("countdowns read right", soon.countdown(now: t0) == "12m" && late.countdown(now: t0) == "now"
     && Meeting(title: "", start: mins(125), end: mins(130)).countdown(now: t0) == "2h 5m"
     && Meeting(title: "", start: mins(60), end: mins(90)).countdown(now: t0) == "1h")
-check("soon means 15 minutes", soon.isSoon(now: t0) && !soon.isSoon(now: mins(-4)))
 
 // Join links
 func link(_ s: String) -> String? { JoinLink.find(in: [nil, s])?.absoluteString }
@@ -99,10 +89,10 @@ check("hidden host fails", link("https://zoom.us@example.com/j/1") == nil && lin
 check("plain http fails", link("http://zoom.us/j/1") == nil)
 
 // Music
-check("playing track", Track(notice: ["Player State": "Playing", "Name": "Song", "Artist": "Band"])?.isPlaying == true)
-check("paused track stays", Track(notice: ["Player State": "Paused", "Name": "Song"])?.isPlaying == false)
-check("stopped clears", Track(notice: ["Player State": "Stopped", "Name": "Song"]) == nil)
-check("odd notice is ignored", Track(notice: ["Name": 4]) == nil)
+func track(_ s: String) -> Track? { Track.read(Data(s.utf8)) }
+check("playing track", track(#"{"title":"Song","artist":"Band","app":"Brave","isPlaying":true}"#)?.artist == "Band")
+check("artist may be missing", track(#"{"title":"Song","isPlaying":false}"#)?.isPlaying == false)
+check("nothing on is fine", track("") == nil && track("null") == nil && track(#"{"title":"","isPlaying":true}"#) == nil)
 
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

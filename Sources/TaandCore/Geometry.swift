@@ -1,9 +1,11 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 
 /// Where things sit on screen. AppKit coordinates: y grows upwards.
 public struct NotchLayout: Equatable {
-    public static let openSize = CGSize(width: 520, height: 216)
-    public static let wingWidth: CGFloat = 54
+    public static let openSize = CGSize(width: 460, height: 226)
 
     public let screen: CGRect
     public let notch: CGSize
@@ -22,19 +24,14 @@ public struct NotchLayout: Equatable {
         }
     }
 
-    /// The closed shape. It grows a wing on each side while something is live.
-    public func closedSize(live: Bool) -> CGSize {
-        CGSize(width: notch.width + (live ? Self.wingWidth * 2 : 0), height: notch.height)
-    }
-
     /// The window never changes size. Only the shape drawn inside it does.
     public var windowRect: CGRect { topCentred(CGSize(width: Self.openSize.width + 40, height: Self.openSize.height + 30)) }
 
     /// The area that reacts to the pointer. It reaches past the top edge,
     /// because a pointer pushed against it reports y == screen.maxY, which
     /// CGRect.contains treats as outside.
-    public func hotRect(open: Bool, live: Bool) -> CGRect {
-        var r = topCentred(open ? Self.openSize : closedSize(live: live))
+    public func hotRect(open: Bool) -> CGRect {
+        var r = topCentred(open ? Self.openSize : notch)
         r.size.height += 4
         return r
     }

@@ -77,31 +77,3 @@ public struct Shelf {
     /// Drops files that have since been moved or deleted.
     public mutating func prune(exists: (URL) -> Bool) { files.removeAll { !exists($0) } }
 }
-
-public struct QuitApp: Identifiable, Equatable {
-    public let bundleID: String
-    public let name: String
-    public let location: URL
-    public let quitAt: Date
-    public var id: String { bundleID }
-
-    public init(bundleID: String, name: String, location: URL, quitAt: Date) {
-        self.bundleID = bundleID; self.name = name; self.location = location; self.quitAt = quitAt
-    }
-}
-
-/// Apps that were quit and aren't running again, latest first.
-public struct QuitHistory {
-    public var limit = 6
-    public private(set) var apps: [QuitApp] = []
-
-    public init() {}
-
-    public mutating func quit(_ app: QuitApp) {
-        apps.removeAll { $0.bundleID == app.bundleID }
-        apps.insert(app, at: 0)
-        if apps.count > limit { apps.removeLast() }
-    }
-
-    public mutating func launched(_ bundleID: String) { apps.removeAll { $0.bundleID == bundleID } }
-}

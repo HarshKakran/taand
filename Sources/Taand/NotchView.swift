@@ -31,174 +31,183 @@ struct NotchShape: Shape {
 struct NotchView: View {
     var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dropping = false
 
-    private var size: CGSize {
-        if model.isOpen { return NotchLayout.openSize }
-        let wings: CGFloat = model.isLive ? NotchLayout.wingWidth * 2 : 0
-        return CGSize(width: model.notchSize.width + wings, height: model.notchSize.height)
-    }
+    // Closed, it is exactly the notch, so nothing shows around the cut-out.
+    private var size: CGSize { model.isOpen ? NotchLayout.openSize : model.notchSize }
+    private var shape: NotchShape { NotchShape(flare: model.isOpen ? 10 : 0, corner: model.isOpen ? 24 : 9) }
 
     private var motion: Animation {
         if reduceMotion { return .easeOut(duration: 0.15) }
-        return model.isOpen ? .spring(response: 0.36, dampingFraction: 0.78) : .spring(response: 0.30, dampingFraction: 1)
+        return model.isOpen ? .spring(response: 0.34, dampingFraction: 0.86) : .smooth(duration: 0.26)
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            NotchShape(flare: model.isOpen ? 10 : 5, corner: model.isOpen ? 22 : 9)
-                .fill(Color.black)
-            if model.isOpen {
-                OpenPanel(model: model, dropping: dropping).transition(.opacity)
-            } else if model.isLive {
-                Wings(model: model).transition(.opacity)
-            }
-        }
-        .frame(width: size.width, height: size.height)
-        .animation(motion, value: model.isOpen)
-        .animation(motion, value: model.isLive)
-        // Registered while closed too, so it is ready when a file arrives.
-        .contentShape(Rectangle())
-        .dropDestination(for: URL.self) { urls, _ in
-            model.page = .shelf
-            return model.shelf.add(urls) > 0
-        } isTargeted: { dropping = $0 }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .environment(\.colorScheme, .dark)
+        // The panel is always laid out at full size and the shape uncovers it.
+        // Resizing it instead would lay the text out again on every frame.
+        OpenPanel(model: model)
+            .frame(width: NotchLayout.openSize.width, height: NotchLayout.openSize.height)
+            .opacity(model.isOpen ? 1 : 0)
+            .allowsHitTesting(model.isOpen)
+            .accessibilityHidden(!model.isOpen)
+            .frame(width: size.width, height: size.height, alignment: .top)
+            .background(shape.fill(.black))
+            .clipShape(shape)
+            // Registered while closed too, so it is ready when a file arrives.
+            .contentShape(Rectangle())
+            .dropDestination(for: URL.self) { urls, _ in
+                model.page = .shelf
+                return model.shelf.add(urls) > 0
+            } isTargeted: { model.isDropping = $0 }
+            .animation(motion, value: model.isOpen)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .environment(\.colorScheme, .dark)
     }
-}
-
-/// The closed notch: what's live on the left, how much or how soon on the right.
-struct Wings: View {
-    var model: AppModel
-
-    var body: some View {
-        HStack {
-            Image(systemName: symbol).frame(width: NotchLayout.wingWidth)
-            Spacer()
-            Group {
-                if let word { Text(word).monospacedDigit().lineLimit(1) } else { Image(systemName: "waveform") }
-            }
-            .frame(width: NotchLayout.wingWidth)
-        }
-        .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(tint)
-        .frame(height: model.notchSize.height)
-    }
-
-    // A meeting about to start outranks music, and music outranks parked files.
-    private var symbol: String {
-        if model.soonMeeting != nil { return "calendar" }
-        return model.track?.isPlaying == true ? "music.note" : "tray.full"
-    }
-    private var word: String? {
-        if let m = model.soonMeeting { return m.countdown(now: model.now) }
-        return model.track?.isPlaying == true ? nil : "\(model.shelf.files.count)"
-    }
-    private var tint: Color { model.soonMeeting != nil ? .orange : .white.opacity(0.85) }
 }
 
 struct OpenPanel: View {
     var model: AppModel
-    var dropping: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             // The camera hides the middle of this row, so it stays at the edges.
-            HStack {
+            HStack(spacing: 2) {
                 ForEach(Page.allCases, id: \.self) { page in
                     Button { model.page = page } label: {
                         Image(systemName: page.symbol)
-                            .frame(width: 30, height: 20)
-                            .background(Capsule().fill(.white.opacity(model.page == page ? 0.18 : 0)))
+                            .frame(width: 34, height: 22)
+                            .foregroundStyle(model.page == page ? .white : .secondary)
+                            .background(Capsule().fill(.white.opacity(model.page == page ? 0.16 : 0)))
+                            .contentShape(Capsule())
                     }
                     .help(page.rawValue)
                     .accessibilityLabel(page.rawValue)
                 }
                 Spacer()
-                Button { NSApplication.shared.terminate(nil) } label: { Image(systemName: "power") }
-                    .help("Quit Taand")
-                    .accessibilityLabel("Quit Taand")
+                Button { NSApplication.shared.terminate(nil) } label: {
+                    Image(systemName: "power").foregroundStyle(.secondary)
+                        .frame(width: 34, height: 22).contentShape(Rectangle())
+                }
+                .help("Quit Taand")
+                .accessibilityLabel("Quit Taand")
             }
             .frame(height: model.notchSize.height)
 
-            NowRow(model: model)
+            HStack(spacing: 8) {
+                MeetingTile(model: model)
+                if let track = model.track { MusicTile(track: track) }
+            }
+            .frame(height: 46)
 
             Group {
                 switch model.page {
                 case .copied: CopiedList(model: model)
-                case .shelf: ShelfRow(model: model, dropping: dropping)
-                case .reopen: ReopenRow(model: model)
+                case .shelf: ShelfRow(model: model, dropping: model.isDropping)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
         .font(.system(size: 12))
         .foregroundStyle(.white)
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
         .padding(.bottom, 14)
+        .animation(.smooth(duration: 0.2), value: model.page)
+        .animation(.smooth(duration: 0.2), value: model.track)
     }
 }
 
-/// The next meeting, then what's playing.
-struct NowRow: View {
+/// Buttons dim while pressed, so a click is seen to land.
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
+/// A symbol beside two lines of text, on a soft card.
+struct Tile<Trailing: View>: View {
+    var symbol: String
+    var tint: Color
+    var title: String
+    var detail: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(tint).frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).fontWeight(.semibold)
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            trailing
+        }
+        .padding(.horizontal, 11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.08)))
+        .contentShape(Rectangle())
+    }
+}
+
+struct MeetingTile: View {
     var model: AppModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            if let m = model.meeting {
-                Text(m.countdown(now: model.now)).foregroundStyle(.orange).monospacedDigit()
-                Text(m.title).fontWeight(.semibold).lineLimit(1)
+        if let m = model.meeting {
+            let wait = m.countdown(now: model.now)
+            Tile(symbol: "calendar", tint: .orange, title: m.title, detail: wait == "now" ? "Now" : "In \(wait)") {
                 if let url = m.joinURL {
                     Button { model.join(url) } label: {
-                        Text("Join").fontWeight(.semibold)
-                            .padding(.horizontal, 10).padding(.vertical, 3)
+                        Text("Join").fontWeight(.semibold).foregroundStyle(.black)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
                             .background(Capsule().fill(.orange))
-                            .foregroundStyle(.black)
                     }
                 }
-            } else {
-                switch model.calendarAccess {
-                case .notAsked: Button("Show my next meeting") { model.askForCalendar() }.foregroundStyle(.orange)
-                case .refused: Button("Calendar access is off. Open Settings") { model.askForCalendar() }.foregroundStyle(.secondary)
-                case .allowed: Text("Nothing in the next 12 hours").foregroundStyle(.secondary)
-                }
             }
-            Spacer()
-            if let t = model.track {
-                Image(systemName: t.isPlaying ? "music.note" : "pause.fill")
-                Text(t.artist.isEmpty ? t.title : "\(t.title) · \(t.artist)")
-                    .lineLimit(1).frame(maxWidth: 170, alignment: .trailing)
+        } else if model.calendarAccess == .allowed {
+            Tile(symbol: "calendar", tint: .secondary, title: "No meetings", detail: "Next 12 hours") {}
+        } else {
+            Button { model.askForCalendar() } label: {
+                Tile(symbol: "calendar.badge.plus", tint: .orange, title: "Next meeting",
+                     detail: model.calendarAccess == .notAsked ? "Allow calendar access" : "Access is off. Open Settings") {}
             }
         }
-        .frame(height: 24)
+    }
+}
+
+struct MusicTile: View {
+    var track: Track
+
+    var body: some View {
+        Tile(symbol: track.isPlaying ? "waveform" : "pause.fill", tint: track.isPlaying ? .orange : .secondary,
+             title: track.title, detail: track.artist ?? track.app ?? "") {}
+            .symbolEffect(.variableColor.iterative, isActive: track.isPlaying)
+            .help([track.title, track.artist, track.app].compactMap { $0 }.joined(separator: "\n"))
     }
 }
 
 struct CopiedList: View {
     var model: AppModel
-    @State private var justCopied: UUID?
 
     var body: some View {
         if model.clipboard.clips.isEmpty {
             Hint("Text you copy shows up here for a day, until you quit Taand.")
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(model.clipboard.clips) { clip in
                         HStack {
-                            Button { model.copy(clip); justCopied = clip.id } label: {
+                            Button { model.copy(clip); model.justCopied = clip.id } label: {
                                 Text(clip.preview).lineLimit(1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
                             }
                             .help("Copy this again")
-                            if justCopied == clip.id { Image(systemName: "checkmark").foregroundStyle(.orange) }
+                            if model.justCopied == clip.id { Image(systemName: "checkmark").foregroundStyle(.orange) }
                             RemoveButton { model.clipboard.remove(clip.id) }
                         }
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.07)))
+                        .padding(.horizontal, 11).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.white.opacity(0.06)))
                     }
                 }
             }
@@ -217,7 +226,7 @@ struct ShelfRow: View {
                 .overlay(RoundedRectangle(cornerRadius: 10)
                     .strokeBorder(dropping ? Color.orange : .white.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [5])))
         } else {
-            ScrollView(.horizontal) {
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(model.shelf.files, id: \.self) { file in
                         VStack(spacing: 4) {
@@ -231,31 +240,6 @@ struct ShelfRow: View {
                         .onDrag { NSItemProvider(object: file as NSURL) }
                         .help(file.path)
                     }
-                }
-            }
-        }
-    }
-}
-
-struct ReopenRow: View {
-    var model: AppModel
-
-    var body: some View {
-        if model.quits.apps.isEmpty {
-            Hint("Apps you quit from now on wait here.")
-        } else {
-            HStack(alignment: .top, spacing: 10) {
-                ForEach(model.quits.apps) { quit in
-                    Button { model.reopen(quit) } label: {
-                        VStack(spacing: 4) {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: quit.location.path))
-                                .resizable().frame(width: 44, height: 44)
-                            Text(quit.name).font(.system(size: 10)).lineLimit(1)
-                        }
-                        .frame(width: 70)
-                        .contentShape(Rectangle())
-                    }
-                    .help("Open \(quit.name) again")
                 }
             }
         }

@@ -44,6 +44,7 @@ final class NotchHostingView: NSHostingView<NotchView> {
 final class NotchController: NSObject, NSApplicationDelegate {
     private let model = AppModel()
     private var watchers: [AnyObject] = []
+    private lazy var music = MusicWatcher(model: model)
     private var monitors: [Any] = []
     private var panel: NotchPanel?
     private var layout: NotchLayout?
@@ -52,7 +53,7 @@ final class NotchController: NSObject, NSApplicationDelegate {
     private var dragCountAtPress = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        watchers = [ClipboardWatcher(model: model), QuitWatcher(model: model), MusicWatcher(model: model), CalendarWatcher(model: model)]
+        watchers = [ClipboardWatcher(model: model), CalendarWatcher(model: model)]
         place()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.place() }
@@ -112,7 +113,7 @@ final class NotchController: NSObject, NSApplicationDelegate {
     }
 
     private func isInside() -> Bool {
-        layout?.hotRect(open: gate.isOpen, live: model.isLive).contains(NSEvent.mouseLocation) ?? false
+        layout?.hotRect(open: gate.isOpen).contains(NSEvent.mouseLocation) ?? false
     }
 
     private func pointerMoved() {
@@ -135,6 +136,7 @@ final class NotchController: NSObject, NSApplicationDelegate {
         if model.isOpen != gate.isOpen {
             model.now = Date()
             model.isOpen = gate.isOpen
+            music.panelChanged(open: gate.isOpen)
         }
     }
 }

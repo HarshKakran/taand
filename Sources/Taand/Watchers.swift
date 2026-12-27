@@ -32,61 +32,48 @@ final class ClipboardWatcher {
     }
 }
 
-/// Remembers apps with a Dock icon as they quit.
-@MainActor
-final class QuitWatcher {
-    private let model: AppModel
-    private var regular: Set<pid_t> = []
-
-    init(model: AppModel) {
-        self.model = model
-        for app in NSWorkspace.shared.runningApplications { note(app) }
-        let center = NSWorkspace.shared.notificationCenter
-        // Activation catches apps that only become regular ones after launch.
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification] {
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notice in
-                guard let app = Self.app(in: notice) else { return }
-                MainActor.assumeIsolated { self?.note(app) }
-            }
-        }
-        center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] notice in
-            guard let app = Self.app(in: notice) else { return }
-            MainActor.assumeIsolated { self?.ended(app) }
-        }
-    }
-
-    nonisolated private static func app(in notice: Notification) -> NSRunningApplication? {
-        notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-    }
-
-    private func note(_ app: NSRunningApplication) {
-        guard app.activationPolicy == .regular else { return }
-        regular.insert(app.processIdentifier)
-        if let id = app.bundleIdentifier { model.quits.launched(id) }
-    }
-
-    private func ended(_ app: NSRunningApplication) {
-        guard regular.remove(app.processIdentifier) != nil,
-              let id = app.bundleIdentifier, let url = app.bundleURL else { return }
-        model.quits.quit(QuitApp(bundleID: id, name: app.localizedName ?? id, location: url, quitAt: Date()))
-    }
-}
-
-/// Apple Music and Spotify each announce track changes to every app. This
-/// needs no permission and no private framework, but it knows nothing about
-/// music in a browser, or a song that started before Taand did.
+/// Asks macOS what is playing, in any app or browser. Only while the panel is
+/// open, so it costs nothing the rest of the time.
+///
+/// macOS keeps this in a private framework that answers only Apple's own
+/// programs, so the question goes through Apple's `osascript`. An update to
+/// macOS could close that door, and then the panel simply shows no music.
 @MainActor
 final class MusicWatcher {
     private let model: AppModel
+    private var asking: Task<Void, Never>?
 
-    init(model: AppModel) {
-        self.model = model
-        for name in ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
-            DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] notice in
-                let track = Track(notice: notice.userInfo ?? [:])
-                MainActor.assumeIsolated { self?.model.track = track }
+    init(model: AppModel) { self.model = model }
+
+    func panelChanged(open: Bool) {
+        asking?.cancel()
+        guard open else { return }
+        asking = Task { [model] in
+            while !Task.isCancelled {
+                let track = await Task.detached { Self.ask() }.value
+                if !Task.isCancelled, model.track != track { model.track = track }
+                try? await Task.sleep(for: .seconds(2))
             }
         }
+    }
+
+    nonisolated private static let script = """
+        ObjC.import('Foundation')
+        $.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/MediaRemote.framework').load
+        const now = $.NSClassFromString('MRNowPlayingRequest')
+        const get = key => ObjC.unwrap(now.localNowPlayingItem.nowPlayingInfo.valueForKey('kMRMediaRemoteNowPlayingInfo' + key))
+        JSON.stringify({ title: get('Title'), artist: get('Artist'), isPlaying: now.localIsPlaying,
+                         app: ObjC.unwrap(now.localNowPlayingPlayerPath.client.displayName) })
+        """
+
+    nonisolated private static func ask() -> Track? {
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-l", "JavaScript", "-e", script]
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        return Track.read(out.fileHandleForReading.readDataToEndOfFile())
     }
 }
 

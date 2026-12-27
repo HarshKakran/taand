@@ -3,13 +3,23 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-swift run taand-check
-swift build -c release --product Taand
+# One SDK folder without its settings file stops Swift's build system with
+# "Unknown error parsing property list". The older build system copes.
+OLD=
+for sdk in "$(xcode-select -p)"/SDKs/*.sdk; do
+  if [ -d "$sdk" ] && [ ! -e "$sdk/SDKSettings.plist" ]; then
+    echo "Incomplete SDK, using the older build system: $sdk"
+    OLD="--build-system native"
+  fi
+done
+
+swift run $OLD taand-check
+swift build $OLD -c release --product Taand
 
 APP=dist/Taand.app
 mkdir -p "$APP/Contents/MacOS"
 rm -f "$APP/Contents/MacOS/Taand"   # never overwrite a copy that may be running
-cp "$(swift build -c release --show-bin-path)/Taand" "$APP/Contents/MacOS/Taand"
+cp "$(swift build $OLD -c release --show-bin-path)/Taand" "$APP/Contents/MacOS/Taand"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

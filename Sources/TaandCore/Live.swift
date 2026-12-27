@@ -26,9 +26,6 @@ public struct Meeting: Equatable {
         if minutes < 60 { return "\(minutes)m" }
         return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
-
-    /// Close enough to show on the closed notch.
-    public func isSoon(now: Date) -> Bool { start.timeIntervalSince(now) <= 15 * 60 }
 }
 
 /// Finds a video call link in an event's text. The host is compared as a host,
@@ -52,18 +49,15 @@ public enum JoinLink {
     }
 }
 
-public struct Track: Equatable {
+public struct Track: Equatable, Decodable {
     public let title: String
-    public let artist: String
+    public let artist: String?
+    public let app: String?
     public let isPlaying: Bool
 
-    /// Reads the notice that Apple Music and Spotify each broadcast when
-    /// playback changes. Returns nil when playback has stopped.
-    public init?(notice: [AnyHashable: Any]) {
-        guard let state = notice["Player State"] as? String, state != "Stopped",
-              let name = notice["Name"] as? String, !name.isEmpty else { return nil }
-        title = name
-        artist = notice["Artist"] as? String ?? ""
-        isPlaying = state == "Playing"
+    /// Reads one line from the now-playing script. Nil when nothing is on.
+    public static func read(_ json: Data) -> Track? {
+        guard let t = try? JSONDecoder().decode(Track.self, from: json), !t.title.isEmpty else { return nil }
+        return t
     }
 }
