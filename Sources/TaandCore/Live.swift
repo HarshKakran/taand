@@ -26,9 +26,6 @@ public struct Meeting: Equatable {
         if minutes < 60 { return "\(minutes)m" }
         return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
-
-    /// Close enough to show on the closed notch.
-    public func isSoon(now: Date) -> Bool { start.timeIntervalSince(now) <= 15 * 60 }
 }
 
 /// Finds a video call link in an event's text. The host is compared as a host,
@@ -52,18 +49,118 @@ public enum JoinLink {
     }
 }
 
-public struct Track: Equatable {
+public struct Track: Equatable, Decodable {
     public let title: String
-    public let artist: String
-    public let isPlaying: Bool
+    public let artist: String?
+    public let app: String?
+    /// The player's bundle identifier.
+    public var player: String? = nil
+    public var duration: Double? = nil
+    /// How far in it was at `measuredAt`, in seconds since 1970.
+    public var elapsed: Double? = nil
+    public var measuredAt: Double? = nil
+    public var rate: Double? = nil
+    public var isPlaying: Bool
 
-    /// Reads the notice that Apple Music and Spotify each broadcast when
-    /// playback changes. Returns nil when playback has stopped.
-    public init?(notice: [AnyHashable: Any]) {
-        guard let state = notice["Player State"] as? String, state != "Stopped",
-              let name = notice["Name"] as? String, !name.isEmpty else { return nil }
-        title = name
-        artist = notice["Artist"] as? String ?? ""
-        isPlaying = state == "Playing"
+    /// Seconds into the song. macOS reports it only now and then, so this
+    /// counts on from the last report.
+    public func position(now: Date) -> Double? {
+        guard let elapsed, let duration, duration > 0 else { return nil }
+        let since = isPlaying ? now.timeIntervalSince1970 - (measuredAt ?? now.timeIntervalSince1970) : 0
+        return min(max(0, elapsed + since * (rate ?? 1)), duration)
+    }
+
+    /// Reads one line from the now-playing script. Nil when nothing is on.
+    public static func read(_ json: Data) -> Track? {
+        guard let t = try? JSONDecoder().decode(Track.self, from: json), !t.title.isEmpty else { return nil }
+        return t
+    }
+}
+
+/// The numbers macOS uses for each playback command.
+public enum MusicCommand: Int { case playPause = 2, next = 4, previous = 5 }
+
+/// This Mac or a connected Bluetooth device. `percent` is nil when the device
+/// doesn't tell macOS its battery level.
+public struct Device: Equatable, Identifiable {
+    public let name: String
+    public let kind: String
+    public let percent: Int?
+    public let isCharging: Bool
+    public var id: String { name }
+    public var isLow: Bool { !isCharging && (percent ?? 100) <= 20 }
+
+    private static let line = try! NSRegularExpression(pattern: #"^ -(.+) \(id=\d+\)\s+(\d+)%; ([^;]+)"#, options: .anchorsMatchLines)
+
+    /// `power` is what `pmset -g accps` prints, which has every battery level.
+    /// `bluetooth` is `system_profiler SPBluetoothDataType -json`, which adds
+    /// what kind each device is, and those that give no level.
+    public static func read(power: String, bluetooth: Data) -> [Device] {
+        let root = (try? JSONSerialization.jsonObject(with: bluetooth)) as? [String: Any]
+        let info = (root?["SPBluetoothDataType"] as? [[String: Any]])?.first
+        var kinds: [String: String] = [:]
+        for entry in info?["device_connected"] as? [[String: [String: Any]]] ?? [] {
+            for (name, about) in entry { kinds[name] = about["device_minorType"] as? String ?? "" }
+        }
+        var devices = line.matches(in: power, range: NSRange(power.startIndex..., in: power)).map { m in
+            let part = (1...3).map { i in Range(m.range(at: i), in: power).map { String(power[$0]) } ?? "" }
+            let isMac = part[0].hasPrefix("InternalBattery")
+            return Device(name: isMac ? "This Mac" : part[0], kind: isMac ? "Mac" : kinds[part[0]] ?? "",
+                          percent: Int(part[1]), isCharging: !part[2].hasPrefix("discharging"))
+        }
+        for (name, kind) in kinds.sorted(by: { $0.key < $1.key }) where !devices.contains(where: { $0.name == name }) {
+            devices.append(Device(name: name, kind: kind, percent: nil, isCharging: false))
+        }
+        return devices
+    }
+}
+
+/// Picks the connected devices to warn about, once each time they run low.
+public struct LowBatteryAlerts {
+    private var warned: Set<String> = []
+    public init() {}
+
+    /// macOS already warns about the Mac's own battery, so that one is skipped.
+    public mutating func check(_ devices: [Device]) -> [Device] {
+        for d in devices where d.isCharging || (d.percent ?? 0) > 25 { warned.remove(d.name) }
+        return devices.filter { $0.kind != "Mac" && $0.isLow && warned.insert($0.name).inserted }
+    }
+}
+
+/// Finds a song's cover with Apple's public iTunes search.
+public enum AlbumArt {
+    public static func search(for track: Track) -> URL? {
+        guard let artist = track.artist, !artist.isEmpty else { return nil }
+        var url = URLComponents(string: "https://itunes.apple.com/search")!
+        url.queryItems = [URLQueryItem(name: "term", value: "\(artist) \(plain(track.title))"),
+                          URLQueryItem(name: "entity", value: "song"), URLQueryItem(name: "limit", value: "10")]
+        return url.url
+    }
+
+    /// The cover of the first result that has both the same song and artist.
+    /// No cover is better than a wrong one.
+    public static func cover(in answer: Data, for track: Track) -> URL? {
+        struct Answer: Decodable { let results: [Song] }
+        struct Song: Decodable { let trackName: String?; let artistName: String?; let artworkUrl100: String? }
+        let songs = (try? JSONDecoder().decode(Answer.self, from: answer))?.results ?? []
+        let match = songs.first { same($0.trackName, track.title) && same($0.artistName, track.artist) }
+        guard let small = match?.artworkUrl100,
+              let url = URL(string: small.replacingOccurrences(of: "100x100", with: "300x300")),
+              url.scheme == "https", url.host?.hasSuffix(".mzstatic.com") == true else { return nil }
+        return url
+    }
+
+    /// Without "(Album Version)" and the like, which differ between services.
+    private static func plain(_ s: String) -> String {
+        let cut = s.replacingOccurrences(of: #"\s*[(\[].*?[)\]]"#, with: "", options: .regularExpression)
+        return cut.isEmpty ? s : cut
+    }
+
+    private static func same(_ a: String?, _ b: String?) -> Bool {
+        let (a, b) = (letters(a), letters(b))
+        return !a.isEmpty && !b.isEmpty && (a.contains(b) || b.contains(a))
+    }
+    private static func letters(_ s: String?) -> String {
+        plain(s ?? "").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
     }
 }

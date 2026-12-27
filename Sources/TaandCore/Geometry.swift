@@ -1,9 +1,11 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 
 /// Where things sit on screen. AppKit coordinates: y grows upwards.
 public struct NotchLayout: Equatable {
-    public static let openSize = CGSize(width: 520, height: 216)
-    public static let wingWidth: CGFloat = 54
+    public static let openSize = CGSize(width: 460, height: 254)
 
     public let screen: CGRect
     public let notch: CGSize
@@ -22,19 +24,14 @@ public struct NotchLayout: Equatable {
         }
     }
 
-    /// The closed shape. It grows a wing on each side while something is live.
-    public func closedSize(live: Bool) -> CGSize {
-        CGSize(width: notch.width + (live ? Self.wingWidth * 2 : 0), height: notch.height)
-    }
-
     /// The window never changes size. Only the shape drawn inside it does.
     public var windowRect: CGRect { topCentred(CGSize(width: Self.openSize.width + 40, height: Self.openSize.height + 30)) }
 
     /// The area that reacts to the pointer. It reaches past the top edge,
     /// because a pointer pushed against it reports y == screen.maxY, which
     /// CGRect.contains treats as outside.
-    public func hotRect(open: Bool, live: Bool) -> CGRect {
-        var r = topCentred(open ? Self.openSize : closedSize(live: live))
+    public func hotRect(open: Bool) -> CGRect {
+        var r = topCentred(open ? Self.openSize : notch)
         r.size.height += 4
         return r
     }
@@ -50,13 +47,15 @@ public struct HoverGate {
     public var openDelay: TimeInterval = 0.12
     public var closeDelay: TimeInterval = 0.35
     public private(set) var isOpen = false
+    private var isHeld = false
     private var pendingSince: TimeInterval?
 
     public init() {}
 
     /// Returns how long to wait before asking again, or nil when settled.
     public mutating func update(inside: Bool, now: TimeInterval) -> TimeInterval? {
-        guard inside != isOpen else { pendingSince = nil; return nil }
+        if inside { isHeld = false }   // from here on it closes when the pointer leaves
+        guard inside != isOpen, !isHeld else { pendingSince = nil; return nil }
         let since = pendingSince ?? now
         pendingSince = since
         let left = since + (inside ? openDelay : closeDelay) - now
@@ -67,4 +66,10 @@ public struct HoverGate {
     }
 
     public mutating func openNow() { isOpen = true; pendingSince = nil }
+    public mutating func closeNow() { isOpen = false; isHeld = false; pendingSince = nil }
+
+    /// Opens without the pointer, for the keyboard shortcut and alerts, and
+    /// stays open until the pointer has been in and out, or `release`.
+    public mutating func hold() { openNow(); isHeld = true }
+    public mutating func release() { isHeld = false }
 }

@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 import TaandCore
 
@@ -13,13 +16,11 @@ func mins(_ m: Double) -> Date { t0.addingTimeInterval(m * 60) }
 // Geometry, with a 14-inch MacBook Pro's numbers
 let mac = NotchLayout(screen: CGRect(x: 0, y: 0, width: 1512, height: 982), leftArea: 663, rightArea: 664, topInset: 32, menuBarHeight: 33)
 check("real notch is found", mac.hasRealNotch && mac.notch == CGSize(width: 185, height: 32))
-check("closed shape matches the notch", mac.closedSize(live: false).width == 185)
-check("wings are added when live", mac.closedSize(live: true).width == 185 + 108)
 check("window touches the top edge", mac.windowRect.maxY == 982 && mac.windowRect.midX == 756)
 check("window holds the open panel", mac.windowRect.width >= NotchLayout.openSize.width)
-check("pointer on the top edge counts", mac.hotRect(open: false, live: false).contains(CGPoint(x: 756, y: 982)))
-check("pointer beside the notch doesn't", !mac.hotRect(open: false, live: false).contains(CGPoint(x: 600, y: 975)))
-check("open area is larger", mac.hotRect(open: true, live: false).contains(CGPoint(x: 600, y: 850)))
+check("pointer on the top edge counts", mac.hotRect(open: false).contains(CGPoint(x: 756, y: 982)))
+check("pointer beside the notch doesn't", !mac.hotRect(open: false).contains(CGPoint(x: 600, y: 975)))
+check("open area is larger", mac.hotRect(open: true).contains(CGPoint(x: 600, y: 850)))
 let ext = NotchLayout(screen: CGRect(x: 1512, y: -200, width: 2560, height: 1440), leftArea: nil, rightArea: nil, topInset: 0, menuBarHeight: 24)
 check("plain screen gets a drawn notch", !ext.hasRealNotch && ext.notch.height == 24)
 check("second screen's offset is kept", ext.windowRect.midX == 2792 && ext.windowRect.maxY == 1240)
@@ -36,6 +37,12 @@ _ = gate.update(inside: false, now: 3)
 check("leaving closes it", gate.update(inside: false, now: 3.4) == nil && !gate.isOpen)
 gate.openNow()
 check("a file drag opens at once", gate.isOpen)
+gate.closeNow(); gate.hold()
+check("a held panel stays without the pointer", gate.update(inside: false, now: 10) == nil && gate.update(inside: false, now: 20) == nil && gate.isOpen)
+_ = gate.update(inside: true, now: 21); _ = gate.update(inside: false, now: 22); _ = gate.update(inside: false, now: 23)
+check("a visit ends the hold", !gate.isOpen)
+gate.hold(); gate.release(); _ = gate.update(inside: false, now: 30); _ = gate.update(inside: false, now: 31)
+check("release lets it close", !gate.isOpen)
 
 // Clipboard
 var clips = ClipboardHistory()
@@ -53,6 +60,17 @@ check("preview is the first real line", clips.clips[0].preview == "func main() {
 clips.add(String(repeating: "x", count: 200), types: [], now: mins(24 * 60 + 3))
 check("preview is cut", clips.clips[0].preview.count == 90)
 check("huge copies are skipped", !clips.add(String(repeating: "y", count: 100_001), types: [], now: t0))
+var pins = ClipboardHistory()
+pins.add("keep", types: [], now: t0); pins.add("drop", types: [], now: t0)
+pins.togglePin(pins.clips[1].id, now: t0)
+check("pinned clips come first", pins.clips.map(\.text) == ["keep", "drop"])
+pins.add("keep", types: [], now: mins(1))
+check("copying a pinned clip keeps the pin", pins.clips.count == 2 && pins.clips[0].isPinned)
+pins.expire(now: mins(3 * 24 * 60))
+check("pinned clips don't expire", pins.clips.map(\.text) == ["keep"])
+for i in 0..<15 { pins.add(image: Data([UInt8(i)]), named: "Image", types: [], now: mins(3 * 24 * 60)) }
+check("images are kept, newest ten", pins.clips.count == 11 && pins.clips[1].image == Data([14]))
+check("private images are skipped", !pins.add(image: Data([99]), named: "Image", types: ["org.nspasteboard.ConcealedType"], now: t0))
 
 // Shelf
 var shelf = Shelf()
@@ -63,16 +81,6 @@ shelf.prune { $0 == b }
 check("missing files drop off", shelf.files == [b])
 shelf.add((0..<20).map { URL(fileURLWithPath: "/tmp/\($0)") })
 check("shelf is capped", shelf.files.count == 12)
-
-// Quit apps
-var quits = QuitHistory()
-func app(_ n: String) -> QuitApp { QuitApp(bundleID: n, name: n, location: a, quitAt: t0) }
-["a", "b", "a"].forEach { quits.quit(app($0)) }
-check("latest quit first, once", quits.apps.map(\.name) == ["a", "b"])
-quits.launched("a")
-check("a reopened app leaves the list", quits.apps.map(\.name) == ["b"])
-(0..<9).forEach { quits.quit(app("q\($0)")) }
-check("quit list is capped", quits.apps.count == 6)
 
 // Meetings
 let allDay = Meeting(title: "Holiday", start: mins(-60), end: mins(900), isAllDay: true)
@@ -87,7 +95,6 @@ check("empty calendar is fine", Meeting.next(in: [], now: t0) == nil)
 check("countdowns read right", soon.countdown(now: t0) == "12m" && late.countdown(now: t0) == "now"
     && Meeting(title: "", start: mins(125), end: mins(130)).countdown(now: t0) == "2h 5m"
     && Meeting(title: "", start: mins(60), end: mins(90)).countdown(now: t0) == "1h")
-check("soon means 15 minutes", soon.isSoon(now: t0) && !soon.isSoon(now: mins(-4)))
 
 // Join links
 func link(_ s: String) -> String? { JoinLink.find(in: [nil, s])?.absoluteString }
@@ -99,10 +106,38 @@ check("hidden host fails", link("https://zoom.us@example.com/j/1") == nil && lin
 check("plain http fails", link("http://zoom.us/j/1") == nil)
 
 // Music
-check("playing track", Track(notice: ["Player State": "Playing", "Name": "Song", "Artist": "Band"])?.isPlaying == true)
-check("paused track stays", Track(notice: ["Player State": "Paused", "Name": "Song"])?.isPlaying == false)
-check("stopped clears", Track(notice: ["Player State": "Stopped", "Name": "Song"]) == nil)
-check("odd notice is ignored", Track(notice: ["Name": 4]) == nil)
+func track(_ s: String) -> Track? { Track.read(Data(s.utf8)) }
+check("playing track", track(#"{"title":"Song","artist":"Band","app":"Brave","isPlaying":true}"#)?.artist == "Band")
+check("artist may be missing", track(#"{"title":"Song","isPlaying":false}"#)?.isPlaying == false)
+let timed = track(#"{"title":"Song","isPlaying":true,"duration":200,"elapsed":10,"measuredAt":1800000000,"rate":1}"#)
+check("position counts on, up to the end", timed?.position(now: mins(1)) == 70 && timed?.position(now: mins(9)) == 200)
+let wanted = track(#"{"title":"Song (Album Version)","artist":"Bänd","isPlaying":true}"#)!
+func cover(_ song: String, _ artist: String, _ art: String = "https://a.mzstatic.com/x/100x100bb.jpg") -> String? {
+    AlbumArt.cover(in: Data(#"{"results":[{"trackName":"\#(song)","artistName":"\#(artist)","artworkUrl100":"\#(art)"}]}"#.utf8), for: wanted)?.absoluteString
+}
+check("cover is found, larger", cover("Song", "Band") == "https://a.mzstatic.com/x/300x300bb.jpg")
+check("wrong song or artist has no cover", cover("Other", "Band") == nil && cover("Song", "Someone") == nil)
+check("covers come only from Apple", cover("Song", "Band", "https://example.com/100x100.jpg") == nil)
+check("no artist, no search", AlbumArt.search(for: track(#"{"title":"Video","isPlaying":true}"#)!) == nil)
+check("search leaves out the brackets", AlbumArt.search(for: wanted)?.absoluteString.contains("Album") == false)
+check("nothing on is fine", track("") == nil && track("null") == nil && track(#"{"title":"","isPlaying":true}"#) == nil)
+
+// Batteries
+let power = """
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=23396451)\t80%; AC attached; not charging present: true
+ -Buds (Pro) (id=26678172)\t15%; discharging present: true
+"""
+let paired = Data(#"{"SPBluetoothDataType":[{"device_connected":[{"Buds (Pro)":{"device_minorType":"Headset"}},{"Keys":{"device_minorType":"Keyboard"}}],"device_not_connected":[{"Old mouse":{}}]}]}"#.utf8)
+let devices = Device.read(power: power, bluetooth: paired)
+check("this Mac, then connected devices", devices.map(\.name) == ["This Mac", "Buds (Pro)", "Keys"])
+check("levels are read, or left empty", devices.map(\.percent) == [80, 15, nil])
+check("kind and state are read", devices[1].kind == "Headset" && devices[1].isLow && devices[0].isCharging)
+check("no output is fine", Device.read(power: "", bluetooth: Data()).isEmpty)
+var alerts = LowBatteryAlerts()
+func buds(_ percent: Int) -> [Device] { Device.read(power: " -Buds (id=1)\t\(percent)%; discharging present: true", bluetooth: Data()) }
+check("low battery warns once", alerts.check(buds(30)).isEmpty && alerts.check(buds(20)).count == 1 && alerts.check(buds(19)).isEmpty)
+check("and again after a charge", alerts.check(buds(90)).isEmpty && alerts.check(buds(10)).count == 1)
 
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

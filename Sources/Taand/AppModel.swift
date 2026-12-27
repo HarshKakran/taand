@@ -1,14 +1,17 @@
 import AppKit
 import TaandCore
 import Observation
+import ServiceManagement
 
 enum Page: String, CaseIterable {
-    case copied = "Copied", shelf = "Shelf", reopen = "Reopen"
+    case copied = "Copied", shelf = "Shelf", batteries = "Batteries", focus = "Focus timer", settings = "Settings"
     var symbol: String {
         switch self {
         case .copied: return "doc.on.clipboard"
         case .shelf: return "tray"
-        case .reopen: return "arrow.uturn.backward"
+        case .batteries: return "battery.75percent"
+        case .focus: return "timer"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -23,30 +26,71 @@ final class AppModel {
 
     var clipboard = ClipboardHistory()
     var shelf = Shelf()
-    var quits = QuitHistory()
     var track: Track?
+    var devices: [Device] = []
+    var cover: Picture?
+    var findsCovers = UserDefaults.standard.object(forKey: "findsCovers") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(findsCovers, forKey: "findsCovers"); if !findsCovers { cover = nil } }
+    }
     var meeting: Meeting?
+    var focus: FocusSession?
+    /// A line shown across the open panel, such as a low battery.
+    var notice: String?
+    private(set) var startsAtLogin = SMAppService.mainApp.status == .enabled
     var calendarAccess: CalendarAccess = .notAsked
 
-    /// The meeting to show on the closed notch, if one is close.
-    var soonMeeting: Meeting? {
-        guard let m = meeting, m.isSoon(now: now) else { return nil }
-        return m
-    }
-    var isLive: Bool { track?.isPlaying == true || soonMeeting != nil || !shelf.files.isEmpty }
+    // View state lives here because, since the macOS 27 SDK, SwiftUI's @State
+    // is a macro that ships only with full Xcode, not the Command Line Tools.
+    var isDropping = false
+    var justCopied: UUID?
 
     @ObservationIgnored var askForCalendar: () -> Void = {}
+    @ObservationIgnored var alert: (String, Page) -> Void = { _, _ in }
+    @ObservationIgnored private var focusTimer: Timer?
+    @ObservationIgnored var music: (MusicCommand) -> Void = { _ in }
 
     func copy(_ clip: Clip) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(clip.text, forType: .string)
+        if let image = clip.image {
+            NSPasteboard.general.setData(image, forType: .png)
+        } else {
+            NSPasteboard.general.setString(clip.text, forType: .string)
+        }
     }
 
-    func reopen(_ quit: QuitApp) {
-        NSWorkspace.shared.openApplication(at: quit.location, configuration: NSWorkspace.OpenConfiguration())
+    func startFocus(minutes: Int) {
+        let end = Date().addingTimeInterval(Double(minutes) * 60)
+        focusTimer?.invalidate()
+        focus = FocusSession(minutes: minutes, end: end)
+        // A date, not a delay, so time spent asleep counts too.
+        let timer = Timer(fire: end, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.focus = nil
+                NSSound(named: "Glass")?.play()
+                self?.alert("\(minutes) minutes of focus done. Time for a break.", .focus)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        focusTimer = timer
+    }
+
+    func stopFocus() { focusTimer?.invalidate(); focus = nil }
+
+    func airDropShelf() {
+        NSApplication.shared.activate()
+        NSSharingService(named: .sendViaAirDrop)?.perform(withItems: shelf.files)
+    }
+
+    func setStartsAtLogin(_ on: Bool) {
+        let app = SMAppService.mainApp
+        do { if on { try app.register() } else { try app.unregister() } } catch { NSLog("Start at login: \(error)") }
+        if on, app.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        startsAtLogin = app.status == .enabled
     }
 
     func join(_ url: URL) { NSWorkspace.shared.open(url) }
 }
+
+struct FocusSession { let minutes: Int; let end: Date }
 
 enum CalendarAccess { case notAsked, allowed, refused }

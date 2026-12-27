@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import EventKit
 import TaandCore
 
@@ -26,68 +27,155 @@ final class ClipboardWatcher {
         lastChange = board.changeCount
         let types = (board.types ?? []).map(\.rawValue)
         // Check the markers before reading, so a password is never even read.
-        guard ClipboardHistory.privateTypes.isDisjoint(with: types),
-              let text = board.string(forType: .string) else { return }
-        model.clipboard.add(text, types: types, now: Date())
+        guard ClipboardHistory.privateTypes.isDisjoint(with: types) else { return }
+        if let text = board.string(forType: .string) {
+            model.clipboard.add(text, types: types, now: Date())
+        } else if let data = board.data(forType: .png) ?? board.data(forType: .tiff), let image = NSBitmapImageRep(data: data),
+                  let png = types.contains(NSPasteboard.PasteboardType.png.rawValue) ? data : image.representation(using: .png, properties: [:]) {
+            model.clipboard.add(image: png, named: "Image, \(image.pixelsWide) × \(image.pixelsHigh)", types: types, now: Date())
+        }
     }
 }
 
-/// Remembers apps with a Dock icon as they quit.
+/// Control-Option-T from any app. This older Carbon call is still the public
+/// way to do it without asking for Accessibility access.
 @MainActor
-final class QuitWatcher {
-    private let model: AppModel
-    private var regular: Set<pid_t> = []
+final class Shortcut {
+    private static var action: () -> Void = {}
 
-    init(model: AppModel) {
-        self.model = model
-        for app in NSWorkspace.shared.runningApplications { note(app) }
-        let center = NSWorkspace.shared.notificationCenter
-        // Activation catches apps that only become regular ones after launch.
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification] {
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notice in
-                guard let app = Self.app(in: notice) else { return }
-                MainActor.assumeIsolated { self?.note(app) }
-            }
-        }
-        center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] notice in
-            guard let app = Self.app(in: notice) else { return }
-            MainActor.assumeIsolated { self?.ended(app) }
-        }
-    }
-
-    nonisolated private static func app(in notice: Notification) -> NSRunningApplication? {
-        notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-    }
-
-    private func note(_ app: NSRunningApplication) {
-        guard app.activationPolicy == .regular else { return }
-        regular.insert(app.processIdentifier)
-        if let id = app.bundleIdentifier { model.quits.launched(id) }
-    }
-
-    private func ended(_ app: NSRunningApplication) {
-        guard regular.remove(app.processIdentifier) != nil,
-              let id = app.bundleIdentifier, let url = app.bundleURL else { return }
-        model.quits.quit(QuitApp(bundleID: id, name: app.localizedName ?? id, location: url, quitAt: Date()))
+    init(_ action: @escaping () -> Void) {
+        Self.action = action
+        var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            MainActor.assumeIsolated { Shortcut.action() }
+            return noErr
+        }, 1, &pressed, nil, nil)
+        var key: EventHotKeyRef?
+        RegisterEventHotKey(UInt32(kVK_ANSI_T), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x7461_6e64, id: 1), GetApplicationEventTarget(), 0, &key)
     }
 }
 
-/// Apple Music and Spotify each announce track changes to every app. This
-/// needs no permission and no private framework, but it knows nothing about
-/// music in a browser, or a song that started before Taand did.
+/// Runs one of the Mac's own command line tools and returns what it prints.
+private func output(of tool: String, _ arguments: [String]) -> Data {
+    let process = Process(), out = Pipe()
+    process.executableURL = URL(fileURLWithPath: tool)
+    process.arguments = arguments
+    process.standardOutput = out
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return Data() }
+    return out.fileHandleForReading.readDataToEndOfFile()
+}
+
+/// Asks what is playing and how full the batteries are while the panel is
+/// open. The rest of the time it only looks for a low battery, every 5 minutes.
 @MainActor
-final class MusicWatcher {
+final class PanelWatcher {
     private let model: AppModel
+    private var tasks: [Task<Void, Never>] = []
+    private var alerts = LowBatteryAlerts()
+    private var searched: String?
+    private var alertTask: Task<Void, Never>?
 
     init(model: AppModel) {
         self.model = model
-        for name in ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
-            DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] notice in
-                let track = Track(notice: notice.userInfo ?? [:])
-                MainActor.assumeIsolated { self?.model.track = track }
+        model.music = { [weak self] in self?.send($0) }
+        alertTask = keepAsking(every: 300, { Device.read(power: Self.power(), bluetooth: Data()) }) { [weak self] devices in
+            guard let self, let low = alerts.check(devices).first else { return }
+            model.alert("\(low.name) is down to \(low.percent ?? 0)%.", .batteries)
+        }
+    }
+
+    func panelChanged(open: Bool) {
+        tasks.forEach { $0.cancel() }
+        if !open, model.cover == nil { searched = nil }   // try again next time
+        guard open else { return }
+        tasks = [
+            keepAsking(every: 2, { Track.read(Self.music()) }) { [weak self, model] in
+                if model.track != $0 { model.track = $0 }
+                self?.findCover()
+            },
+            keepAsking(every: 30, {
+                Device.read(power: Self.power(), bluetooth: output(of: "/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"]))
+            }) { [model] in
+                if model.devices != $0 { model.devices = $0 }
+            },
+        ]
+    }
+
+    nonisolated private static func power() -> String {
+        String(decoding: output(of: "/usr/bin/pmset", ["-g", "accps"]), as: UTF8.self)
+    }
+
+    private func keepAsking<T: Sendable>(every seconds: Double, _ ask: @escaping @Sendable () -> T, then use: @escaping @MainActor (T) -> Void) -> Task<Void, Never> {
+        Task {
+            while !Task.isCancelled {
+                let answer = await Task.detached { ask() }.value
+                if !Task.isCancelled { use(answer) }
+                try? await Task.sleep(for: .seconds(seconds))
             }
         }
     }
+
+    /// The only thing Taand ever sends out: a song's title and artist, once a
+    /// song. Never for a browser, where a title may be any page or video.
+    private func findCover() {
+        guard model.findsCovers else { searched = nil; return }
+        let song = model.track.map { "\($0.title)\n\($0.artist ?? "")" }
+        guard song != searched else { return }
+        searched = song
+        model.cover = nil
+        guard let track = model.track, let player = track.player, !Self.browsers().contains(player),
+              let search = AlbumArt.search(for: track) else { return }
+        Task {
+            let web = URLSession(configuration: .ephemeral)
+            guard let (answer, _) = try? await web.data(from: search), let url = AlbumArt.cover(in: answer, for: track),
+                  let (data, _) = try? await web.data(from: url), let image = Thumbnail.small(data), searched == song else { return }
+            model.cover = Picture(image)
+        }
+    }
+
+    private static func browsers() -> [String] {
+        NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).compactMap { Bundle(url: $0)?.bundleIdentifier }
+    }
+
+    private func send(_ command: MusicCommand) {
+        // Show the change at once. The next look corrects it if it didn't take.
+        if command == .playPause { model.track?.isPlaying.toggle() }
+        Task {
+            _ = await Task.detached { Self.music(command) }.value
+            if model.isOpen { panelChanged(open: true) }
+        }
+    }
+
+    /// Sends a command if given one, or else prints what is playing.
+    ///
+    /// macOS keeps both in a private framework that answers only Apple's own
+    /// programs, so they go through Apple's `osascript`. An update to macOS
+    /// could close that door, and then the panel simply shows no music.
+    nonisolated private static func music(_ command: MusicCommand? = nil) -> Data {
+        output(of: "/usr/bin/osascript", ["-l", "JavaScript", "-e", script] + (command.map { ["\($0.rawValue)"] } ?? []))
+    }
+
+    nonisolated private static let script = """
+        function run(argv) {
+          ObjC.import('Foundation')
+          $.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/MediaRemote.framework').load
+          if (argv.length) {
+            ObjC.bindFunction('MRMediaRemoteSendCommand', ['bool', ['int', 'id']])
+            $.MRMediaRemoteSendCommand(Number(argv[0]), $())
+            // It is sent in the background, so don't quit before it has left.
+            $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.3))
+            return
+          }
+          const now = $.NSClassFromString('MRNowPlayingRequest')
+          const client = now.localNowPlayingPlayerPath.client
+          const get = key => ObjC.unwrap(now.localNowPlayingItem.nowPlayingInfo.valueForKey('kMRMediaRemoteNowPlayingInfo' + key))
+          return JSON.stringify({ title: get('Title'), artist: get('Artist'), isPlaying: now.localIsPlaying,
+                                  duration: get('Duration'), elapsed: get('ElapsedTime'), rate: get('PlaybackRate'),
+                                  measuredAt: get('Timestamp') && get('Timestamp').getTime() / 1000,
+                                  app: ObjC.unwrap(client.displayName), player: ObjC.unwrap(client.bundleIdentifier) })
+        }
+        """
 }
 
 /// Reads the calendars set up in the Mac's own Calendar app. It asks for

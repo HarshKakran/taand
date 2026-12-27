@@ -1,19 +1,22 @@
 # Taand
 
 A small Mac app that puts the notch to work. Rest the pointer on it and a panel
-opens. A *taand* (टाँड) is the high shelf in a house where you put things up out
-of the way.
+opens, or press Control-Option-T. A *taand* (टाँड) is the high shelf in a house
+where you put things up out of the way.
 
 | Part | What it does |
 |---|---|
-| Copied | Keeps the text you copy for a day, up to 30 items. Click one to copy it again. |
-| Shelf | Drag files onto the notch, then drag them out somewhere else. It points at your files and never copies them. |
-| Reopen | Lists the last six apps you quit. Click one to start it again. |
+| Copied | Keeps the text and images you copy for a day, up to 30 items. Click one to copy it again, or pin it to keep it until you quit Taand. |
+| Shelf | Drag files onto the notch, then drag them out somewhere else. It points at your files and never copies them. One click sends them all with AirDrop. |
 | Next meeting | Shows a countdown, and a Join button for Zoom, Meet, Teams and Webex links. |
-| Music | Shows the current song from Apple Music or Spotify. |
+| Music | Shows what's playing in any app or browser, with its cover, the time, and previous, play/pause and next. |
+| Batteries | Shows how full this Mac and each connected Bluetooth device is, if the device says. Opens for a few seconds when a device other than the Mac drops to 20%. |
+| Focus timer | Counts down 5, 15, 25 or 50 minutes, then opens with a sound. |
+| Settings | Start at login, album art lookup, and Quit. |
 
-Closed, the notch widens a little when a meeting is within 15 minutes, music is
-playing, or files are on the shelf. Screens without a notch get a drawn one.
+Open, it is Liquid Glass on macOS 26 and later, and black before that. Closed,
+it stays exactly the size of the notch. Screens without a notch get a
+drawn one.
 
 ## Run it
 
@@ -27,11 +30,16 @@ cd taand
 open dist/Taand.app
 ```
 
-There is no Dock icon. Quit with the power button in the open panel.
+If it says an SDK is incomplete, a folder in
+`/Library/Developer/CommandLineTools/SDKs` has no `SDKSettings.plist`. That
+breaks Swift's default build system for every project, so the script falls back
+to the older one, which Apple is retiring. Move that folder elsewhere to fix it.
 
-- **Calendar:** press "Show my next meeting" and allow access. It reads the
-  Mac's own Calendar app, so a Google calendar shows only once that account is
-  added in System Settings under Internet Accounts.
+There is no Dock icon. Quit from the gear in the open panel.
+
+- **Calendar:** press "Show my next meeting" on the calendar card and allow
+  access. It reads the Mac's own Calendar app, so a Google calendar shows only
+  once that account is added in System Settings under Internet Accounts.
 - **Clipboard:** newer macOS versions may ask whether Taand can paste from
   other apps. The Copied list needs a yes.
 - Start the bundled app, not `swift run Taand`. Without the bundle, macOS has
@@ -39,40 +47,38 @@ There is no Dock icon. Quit with the power button in the open panel.
 
 ## Status
 
-**First version, not yet compiled or run on a Mac.** It was written on Linux.
-
-| Checked | How |
-|---|---|
-| Rules in `TaandCore` (geometry, hover timing, clipboard, shelf, quit list, meetings, join links, music notices) | 48 checks pass: `swift run taand-check` |
-| Code in `Taand` | Parses, and type-checks against hand-written stand-ins for Apple's frameworks. The real ones may still disagree. |
-| Not checked at all | How it looks, whether clicks pass through when closed, dragging in and out, calendar access, music notices |
-
-Watch the shelf first. The closed panel ignores the mouse and only starts
-listening when a file drag reaches the notch, which is the least certain part.
+Builds and runs on macOS 27 with the Command Line Tools alone. The rules in
+`TaandCore` have 61 checks: `swift run taand-check`.
 
 ## Privacy
 
-It makes no network requests and saves nothing to disk. Copies that password
-managers mark as private are skipped before they are read. That relies on the
+It saves nothing you copy or park to disk, and goes online for one thing only:
+album covers. For that it sends a song's title and artist to Apple's iTunes
+search, once a song while the panel is open. It never does so for a plain
+browser tab, whose title may be any page or video. The gear has a switch to turn
+it off.
+
+Copies that password managers mark as private are skipped before they are read. That relies on the
 app marking them: a password copied from a plain note is kept like other text.
 
 ## How it's put together
 
 - `Sources/TaandCore` holds every rule that doesn't need a Mac, so it can be
   checked anywhere. Start reading here.
-- `Sources/Taand/Watchers.swift` has four small watchers that write to
+- `Sources/Taand/Watchers.swift` has three small watchers that write to
   `AppModel`. The views only read from it.
 - `Sources/Taand/NotchController.swift` places one see-through panel that never
   changes size. Only the shape drawn inside it does, which keeps the edges steady.
-- It uses only public Apple APIs.
+- It uses public Apple APIs, except for music. macOS keeps that in a private
+  framework that answers only Apple's own programs, so `PanelWatcher` asks
+  through `osascript` while the panel is open. A macOS update could break it.
+- The waves behind the song are only an animation. They don't follow the sound.
+- Views keep no `@State`: since the macOS 27 SDK it needs full Xcode.
 
 ## Left to do
 
-1. Build and fix it on a real Mac.
-2. Playback buttons, and music from browsers. macOS gives that only through a
-   private framework, which the projects below reach with `mediaremote-adapter`.
-3. A keyboard shortcut, start at login, images in Copied, a choice of screen.
-4. A way for scripts to put a line in the notch, such as a finished build.
+1. A choice of screen, and of keyboard shortcut.
+2. A way for scripts to put a line in the notch, such as a finished build.
 
 ## Projects that already do this
 

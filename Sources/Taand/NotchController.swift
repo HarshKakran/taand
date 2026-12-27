@@ -44,6 +44,7 @@ final class NotchHostingView: NSHostingView<NotchView> {
 final class NotchController: NSObject, NSApplicationDelegate {
     private let model = AppModel()
     private var watchers: [AnyObject] = []
+    private lazy var whileOpen = PanelWatcher(model: model)
     private var monitors: [Any] = []
     private var panel: NotchPanel?
     private var layout: NotchLayout?
@@ -52,7 +53,8 @@ final class NotchController: NSObject, NSApplicationDelegate {
     private var dragCountAtPress = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        watchers = [ClipboardWatcher(model: model), QuitWatcher(model: model), MusicWatcher(model: model), CalendarWatcher(model: model)]
+        model.alert = { [weak self] in self?.alert($0, page: $1) }
+        watchers = [ClipboardWatcher(model: model), CalendarWatcher(model: model), whileOpen, Shortcut { [weak self] in self?.toggle() }]
         place()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.place() }
@@ -111,8 +113,27 @@ final class NotchController: NSObject, NSApplicationDelegate {
         pointerMoved()
     }
 
+    private func toggle() {
+        if gate.isOpen { gate.closeNow() } else { gate.hold() }
+        show()
+    }
+
+    /// Opens the panel for a few seconds to say something.
+    private func alert(_ text: String, page: Page) {
+        model.notice = text
+        model.page = page
+        gate.hold()
+        show()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, model.notice == text else { return }
+            gate.release()
+            pointerMoved()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.model.notice = nil }
+        }
+    }
+
     private func isInside() -> Bool {
-        layout?.hotRect(open: gate.isOpen, live: model.isLive).contains(NSEvent.mouseLocation) ?? false
+        layout?.hotRect(open: gate.isOpen).contains(NSEvent.mouseLocation) ?? false
     }
 
     private func pointerMoved() {
@@ -135,6 +156,7 @@ final class NotchController: NSObject, NSApplicationDelegate {
         if model.isOpen != gate.isOpen {
             model.now = Date()
             model.isOpen = gate.isOpen
+            whileOpen.panelChanged(open: gate.isOpen)
         }
     }
 }
