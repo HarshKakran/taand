@@ -164,3 +164,66 @@ public enum AlbumArt {
         plain(s ?? "").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
     }
 }
+
+/// A speed test, from before it starts to its result.
+public struct SpeedRun: Equatable {
+    public enum Phase { case notRun, delay, down, up, both, done, failed }
+    public var phase = Phase.notRun
+    public var down = SpeedLine()
+    public var up = SpeedLine()
+    public var delay: Int?       // milliseconds there and back
+    public var server: String?   // whose it is and the airport code of its city
+    public var megabytes: Int { Int((Double(down.total + up.total) / 1e6).rounded()) }
+
+    public init() {}
+
+    /// What Apple's `networkQuality -c` measured.
+    public static func read(_ json: Data) -> SpeedRun? {
+        struct Answer: Decodable {
+            let dl_throughput, ul_throughput: Double
+            let dl_bytes_transferred, ul_bytes_transferred: Int?
+            let base_rtt: Double?
+            let test_endpoint: String?
+        }
+        guard let a = try? JSONDecoder().decode(Answer.self, from: json), a.dl_throughput > 0 else { return nil }
+        var run = SpeedRun()
+        run.phase = .done
+        run.down = SpeedLine(measured: a.dl_throughput / 1e6, bytes: a.dl_bytes_transferred ?? 0)
+        run.up = SpeedLine(measured: a.ul_throughput / 1e6, bytes: a.ul_bytes_transferred ?? 0)
+        run.delay = a.base_rtt.map { Int($0.rounded()) }
+        // Named like "hkhkg1-edge…": a country, then an airport code.
+        run.server = "Apple" + (a.test_endpoint.map { ", " + $0.dropFirst(2).prefix(3).uppercased() } ?? "")
+        return run
+    }
+}
+
+/// How many bytes had moved at each moment, and the speeds that gives in
+/// megabits a second.
+public struct SpeedLine: Equatable {
+    private var points: [Point] = []
+    private struct Point: Equatable { let time: Double; let bytes: Int }
+
+    private var measured: Double?
+
+    public init() {}
+    /// A speed something else worked out.
+    init(measured: Double, bytes: Int) { self.measured = measured; add(bytes, at: 0) }
+    public mutating func add(_ bytes: Int, at time: Double) { points.append(Point(time: time, bytes: bytes)) }
+
+    public var total: Int { points.last?.bytes ?? 0 }
+    /// Speeds over time, each across about a second, to draw.
+    public var speeds: [Double] { points.indices.dropFirst().map { speed(from: max(0, $0 - 5), to: $0) } }
+    /// When each of those speeds was reached, in seconds.
+    public var times: [Double] { points.dropFirst().map(\.time) }
+    public var now: Double? { speeds.last }
+    /// The overall speed. Connections start slowly, so the first third is left out.
+    public var overall: Double? { points.count < 3 ? measured : speed(from: points.count / 3, to: points.count - 1) }
+
+    private func speed(from a: Int, to b: Int) -> Double {
+        let time = points[b].time - points[a].time
+        return time > 0 ? Double(points[b].bytes - points[a].bytes) * 8 / 1e6 / time : 0
+    }
+
+    /// One decimal for slow lines, none for fast ones.
+    public static func text(_ megabits: Double) -> String { String(format: megabits < 10 ? "%.1f" : "%.0f", megabits) }
+}

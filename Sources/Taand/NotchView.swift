@@ -93,7 +93,7 @@ struct OpenPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             // The camera hides the middle of this row, so it stays at the edges.
             HStack(spacing: 2) {
-                tab(.copied); tab(.shelf); tab(.batteries)
+                tab(.copied); tab(.shelf); tab(.batteries); tab(.speed)
                 Spacer()
                 if let focus = model.focus {
                     Text(timerInterval: Date()...max(Date(), focus.end), countsDown: true)
@@ -121,6 +121,7 @@ struct OpenPanel: View {
                 case .copied: CopiedList(model: model)
                 case .shelf: ShelfRow(model: model, dropping: model.isDropping)
                 case .batteries: BatteryRow(devices: model.devices)
+                case .speed: SpeedPage(model: model)
                 case .focus: FocusPage(model: model)
                 case .settings: SettingsPage(model: model)
                 }
@@ -139,7 +140,7 @@ struct OpenPanel: View {
     private func tab(_ page: Page) -> some View {
         Button { model.page = page } label: {
             Image(systemName: page.symbol)
-                .frame(width: 34, height: 22)
+                .frame(width: 28, height: 22)   // four fit beside the camera
                 .opacity(model.page == page ? 1 : 0.5)
                 .background(Capsule().fill(.white.opacity(model.page == page ? 0.16 : 0)))
                 .contentShape(Capsule())
@@ -355,6 +356,136 @@ struct Pill: View {
                 .padding(.horizontal, 11).padding(.vertical, 4)
                 .background(Capsule().fill(isOn ? Color.orange : .white.opacity(0.14)))
         }
+    }
+}
+
+/// Three cards that fill in as the test goes, with one line below them.
+struct SpeedPage: View {
+    var model: AppModel
+    private var run: SpeedRun { model.speedTest }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                SpeedCard(symbol: "arrow.down", name: "Download", line: run.down, isActive: [.down, .both].contains(run.phase), color: .orange)
+                SpeedCard(symbol: "arrow.up", name: "Upload", line: run.up, isActive: [.up, .both].contains(run.phase), color: .cyan)
+                VStack(alignment: .leading, spacing: 0) {
+                    CardTitle(symbol: "stopwatch", name: "Delay", color: .green)
+                    BigNumber(text: run.delay.map(String.init), unit: "ms")
+                    Spacer(minLength: 0)
+                }
+                .speedCard(isActive: run.phase == .delay, color: .green)
+                .frame(width: 104)
+            }
+            HStack {
+                Text(status).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).monospacedDigit().lineLimit(1)
+                    .help("Servers are named by the code of the nearest airport")
+                Spacer()
+                switch run.phase {
+                case .notRun: Pill("Start test", isOn: true) { model.startSpeedTest() }
+                case .done, .failed: Pill("Test again", isOn: true) { model.startSpeedTest() }
+                default: Pill("Stop") { model.stopSpeedTest() }
+                }
+            }
+            .frame(height: 24)
+        }
+    }
+
+    private var status: String {
+        let place = run.server.map { " · \($0)" } ?? ""
+        switch run.phase {
+        case .notRun: return "Takes about 13 seconds and up to 150 MB"
+        case .delay: return "Finding a server…"
+        case .down: return "Testing download…" + place
+        case .up: return "Testing upload…" + place
+        case .both: return "Testing with Apple's server, about 10 seconds…"
+        case .done: return "\(run.megabytes) MB used" + place
+        case .failed: return "That didn't work. Are you online?"
+        }
+    }
+}
+
+struct SpeedCard: View {
+    var symbol: String
+    var name: String
+    var line: SpeedLine
+    var isActive: Bool
+    var color: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CardTitle(symbol: symbol, name: name, color: color)
+            BigNumber(text: (isActive ? line.now : line.overall).map(SpeedLine.text), unit: "Mbps")
+            Graph(line: line, isActive: isActive, color: color).padding(.horizontal, -11).padding(.bottom, -8)
+        }
+        .speedCard(isActive: isActive, color: color)
+    }
+}
+
+struct CardTitle: View {
+    var symbol: String
+    var name: String
+    var color: Color
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol).font(.system(size: 10, weight: .bold)).foregroundStyle(color)
+            Text(name).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+        }
+    }
+}
+
+struct BigNumber: View {
+    var text: String?
+    var unit: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(text ?? "–").font(.system(size: 28, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(.white.opacity(text == nil ? 0.35 : 1))
+            Text(unit).font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+}
+
+/// A filled line of the speed so far, growing across the card as the test runs.
+struct Graph: View {
+    var line: SpeedLine
+    var isActive: Bool
+    var color: Color
+
+    var body: some View {
+        Canvas { canvas, size in
+            // The first moments only fill buffers and would dwarf the rest.
+            let spots = zip(line.times, line.speeds).filter { $0.0 > 1.5 }
+            guard spots.count > 1, let top = spots.map(\.1).max(), top > 0, let first = spots.first?.0, let last = spots.last?.0 else { return }
+            let across = (isActive ? max(last, SpeedTester.seconds) : last) - first
+            let places = spots.map { CGPoint(x: ($0.0 - first) / across * size.width, y: size.height - $0.1 / top * (size.height - 4)) }
+            var edge = Path()
+            edge.addLines(places)
+            var area = edge
+            area.addLine(to: CGPoint(x: places.last!.x, y: size.height))
+            area.addLine(to: CGPoint(x: 0, y: size.height))
+            canvas.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(0.35), color.opacity(0.03)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            canvas.stroke(edge, with: .color(color.opacity(0.6)), lineWidth: 1.5)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// The card behind each result. The one being measured gets an outline.
+    func speedCard(isActive: Bool, color: Color) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return self
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(.white.opacity(0.08))
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(color.opacity(isActive ? 0.7 : 0), lineWidth: 1) }
+            .accessibilityElement(children: .combine)
     }
 }
 

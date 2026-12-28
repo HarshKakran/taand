@@ -4,12 +4,13 @@ import Observation
 import ServiceManagement
 
 enum Page: String, CaseIterable {
-    case copied = "Copied", shelf = "Shelf", batteries = "Batteries", focus = "Focus timer", settings = "Settings"
+    case copied = "Copied", shelf = "Shelf", batteries = "Batteries", speed = "Speed test", focus = "Focus timer", settings = "Settings"
     var symbol: String {
         switch self {
         case .copied: return "doc.on.clipboard"
         case .shelf: return "tray"
         case .batteries: return "battery.75percent"
+        case .speed: return "speedometer"
         case .focus: return "timer"
         case .settings: return "gearshape"
         }
@@ -29,6 +30,7 @@ final class AppModel {
     var track: Track?
     var devices: [Device] = []
     var cover: Picture?
+    var speedTest = SpeedRun()
     var findsCovers = UserDefaults.standard.object(forKey: "findsCovers") as? Bool ?? true {
         didSet { UserDefaults.standard.set(findsCovers, forKey: "findsCovers"); if !findsCovers { cover = nil } }
     }
@@ -45,6 +47,8 @@ final class AppModel {
     var justCopied: UUID?
 
     @ObservationIgnored var askForCalendar: () -> Void = {}
+    @ObservationIgnored var startSpeedTest: () -> Void = {}
+    @ObservationIgnored var stopSpeedTest: () -> Void = {}
     @ObservationIgnored var alert: (String, Page) -> Void = { _, _ in }
     @ObservationIgnored private var focusTimer: Timer?
     @ObservationIgnored var music: (MusicCommand) -> Void = { _ in }

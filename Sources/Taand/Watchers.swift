@@ -56,8 +56,8 @@ final class Shortcut {
 }
 
 /// Runs one of the Mac's own command line tools and returns what it prints.
-private func output(of tool: String, _ arguments: [String]) -> Data {
-    let process = Process(), out = Pipe()
+private func output(of tool: String, _ arguments: [String], in process: Process = Process()) -> Data {
+    let out = Pipe()
     process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = arguments
     process.standardOutput = out
@@ -176,6 +176,152 @@ final class PanelWatcher {
                                   app: ObjC.unwrap(client.displayName), player: ObjC.unwrap(client.bundleIdentifier) })
         }
         """
+}
+
+/// Measures the internet connection, only when asked. Cloudflare answers from
+/// its nearest city but allows just a few tests an hour, so Apple's
+/// `networkQuality` steps in while Cloudflare wants a break. With Cloudflare, and each direction
+/// stops after six seconds or its data limit, whichever comes first.
+@MainActor
+final class SpeedTester {
+    nonisolated static let seconds = 6.0   // each way
+    private let model: AppModel
+    private var test: Task<Void, Never>?
+    private var cloudflareRestsUntil = Date.distantPast
+
+    init(model: AppModel) {
+        self.model = model
+        model.startSpeedTest = { [weak self] in self?.start() }
+        model.stopSpeedTest = { [weak self] in self?.stop() }
+    }
+
+    private func start() {
+        stop()
+        test = Task {
+            if cloudflareRestsUntil < Date() {
+                guard let wait = await askCloudflare() else { return }
+                cloudflareRestsUntil = Date() + Double(wait)
+            }
+            await askApple()
+        }
+    }
+
+    private func askApple() async {
+        guard !Task.isCancelled else { return }
+        model.speedTest = SpeedRun()
+        model.speedTest.phase = .both
+        let process = Process()
+        let answer = await withTaskCancellationHandler {
+            await Task.detached { output(of: "/usr/bin/networkQuality", ["-c", "-M", "10"], in: process) }.value
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+        guard !Task.isCancelled else { return }
+        if let run = SpeedRun.read(answer) { model.speedTest = run } else { model.speedTest.phase = .failed }
+    }
+
+    /// Returns the seconds to wait if Cloudflare wants a break.
+    private func askCloudflare() async -> Int? {
+        model.speedTest.phase = .delay
+        await measureDelay()
+        for (phase, line, limit) in [(SpeedRun.Phase.down, \SpeedRun.down, 100_000_000), (.up, \.up, 50_000_000)] {
+            guard !Task.isCancelled, model.speedTest.phase != .failed else { return nil }
+            model.speedTest.phase = phase
+            let traffic = Traffic(isUpload: phase == .up), began = ProcessInfo.processInfo.systemUptime
+            traffic.start()
+            defer { traffic.stop() }
+            var time = 0.0
+            while time < Self.seconds, traffic.bytes < limit, traffic.secondsToWait == nil, !Task.isCancelled {
+                model.speedTest[keyPath: line].add(traffic.bytes, at: time)
+                try? await Task.sleep(for: .milliseconds(200))
+                time = ProcessInfo.processInfo.systemUptime - began
+            }
+            guard !Task.isCancelled else { return nil }
+            if let wait = traffic.secondsToWait { return wait }
+            model.speedTest[keyPath: line].add(traffic.bytes, at: time)
+            if traffic.bytes == 0 { model.speedTest.phase = .failed; return nil }
+        }
+        model.speedTest.phase = .done
+        return nil
+    }
+
+    private func stop() {
+        test?.cancel()
+        model.speedTest = SpeedRun()
+    }
+
+    /// The quickest of six empty requests. The first also opens the connection.
+    private func measureDelay() async {
+        let web = URLSession(configuration: Traffic.settings)
+        defer { web.finishTasksAndInvalidate() }
+        for i in 0..<6 {
+            let began = ProcessInfo.processInfo.systemUptime
+            guard let (_, answer) = try? await web.data(from: Traffic.download(bytes: 0)), !Task.isCancelled else {
+                if !Task.isCancelled { model.speedTest.phase = .failed }
+                return
+            }
+            let took = Int(((ProcessInfo.processInfo.systemUptime - began) * 1000).rounded())
+            if i > 0 { model.speedTest.delay = min(took, model.speedTest.delay ?? took) }
+            // Cloudflare ends this header with the airport code of its city.
+            let ray = (answer as? HTTPURLResponse)?.value(forHTTPHeaderField: "cf-ray")
+            model.speedTest.server = "Cloudflare" + (ray?.split(separator: "-").last.map { ", " + $0 } ?? "")
+        }
+    }
+}
+
+/// Keeps six connections busy in one direction and counts the bytes.
+private final class Traffic: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let isUpload: Bool
+    private let lock = NSLock()
+    private var count = 0
+    private var wait: Int?
+    private var sessions: [URLSession] = []
+    private static let filler = Data((0..<10_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31 ^ $0 >> 7) })
+
+    init(isUpload: Bool) { self.isUpload = isUpload }
+
+    var bytes: Int { lock.withLock { count } }
+    /// Set once Cloudflare says this connection has tested too much.
+    var secondsToWait: Int? { lock.withLock { wait } }
+
+    static var settings: URLSessionConfiguration {
+        let settings = URLSessionConfiguration.ephemeral
+        settings.timeoutIntervalForRequest = 6
+        settings.requestCachePolicy = .reloadIgnoringLocalCacheData
+        settings.httpAdditionalHeaders = ["User-Agent": "speed-test"]
+        return settings
+    }
+    static func download(bytes: Int) -> URL { URL(string: "https://speed.cloudflare.com/__down?bytes=\(bytes)")! }
+
+    func start() {
+        // A session each, or they would all share one connection.
+        sessions = (0..<6).map { _ in URLSession(configuration: Self.settings, delegate: self, delegateQueue: nil) }
+        sessions.forEach(next)
+    }
+
+    func stop() { sessions.forEach { $0.invalidateAndCancel() } }
+
+    private func next(on session: URLSession) {
+        if isUpload {
+            var request = URLRequest(url: URL(string: "https://speed.cloudflare.com/__up")!)
+            request.httpMethod = "POST"
+            session.uploadTask(with: request, from: Self.filler).resume()
+        } else {
+            session.dataTask(with: Self.download(bytes: 10_000_000)).resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if !isUpload, (dataTask.response as? HTTPURLResponse)?.statusCode == 200 { lock.withLock { count += data.count } }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData sent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        lock.withLock { count += Int(sent) }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard error == nil, let answer = task.response as? HTTPURLResponse else { return }
+        if answer.statusCode == 200 { next(on: session) }
+        if answer.statusCode == 429 { lock.withLock { wait = answer.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) } ?? 3600 } }
+    }
 }
 
 /// Reads the calendars set up in the Mac's own Calendar app. It asks for
