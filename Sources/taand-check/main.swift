@@ -151,5 +151,15 @@ let apple = SpeedRun.read(Data(#"{"dl_throughput":93416688,"ul_throughput":26340
 check("Apple's result is read", apple?.down.overall == 93.416688 && apple?.up.overall == 2.634098 && apple?.delay == 174 && apple?.megabytes == 203 && apple?.server == "Apple, HKG")
 check("a failed test has no result", SpeedRun.read(Data(#"{"error_code":-1009}"#.utf8)) == nil && SpeedRun.read(Data()) == nil)
 
+var ookla = SpeedRun()
+ookla.add(ookla: #"{"type":"testStart","isp":"Airtel","server":{"id":1,"name":"Connect Broadband","location":"Mohali"}}"#)
+ookla.add(ookla: #"{"type":"ping","ping":{"jitter":0.0,"latency":17.129,"progress":0.2}}"#)
+check("Ookla names its server first", ookla.phase == .delay && ookla.server == "Connect Broadband, Mohali" && ookla.delay == 17)
+for i in 0...5 { ookla.add(ookla: #"{"type":"download","download":{"bandwidth":1,"bytes":\#(i * 1_000_000),"elapsed":\#(i * 1000),"progress":0.1}}"#) }
+check("Ookla's progress is drawn", ookla.phase == .down && ookla.down.now == 8)
+ookla.add(ookla: "not json")
+ookla.add(ookla: #"{"type":"result","ping":{"latency":9.952},"download":{"bandwidth":5079265,"bytes":59730747,"elapsed":12211},"upload":{"bandwidth":1330485,"bytes":5235248,"elapsed":3916}}"#)
+check("Ookla's own result is shown", ookla.phase == .done && SpeedLine.text(ookla.down.overall ?? 0) == "41" && SpeedLine.text(ookla.up.overall ?? 0) == "11" && ookla.delay == 10 && ookla.megabytes == 65)
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
