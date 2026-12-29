@@ -113,13 +113,22 @@ let timed = track(#"{"title":"Song","isPlaying":true,"duration":200,"elapsed":10
 check("position counts on, up to the end", timed?.position(now: mins(1)) == 70 && timed?.position(now: mins(9)) == 200)
 let wanted = track(#"{"title":"Song (Album Version)","artist":"Bänd","isPlaying":true}"#)!
 func cover(_ song: String, _ artist: String, _ art: String = "https://a.mzstatic.com/x/100x100bb.jpg") -> String? {
-    AlbumArt.cover(in: Data(#"{"results":[{"trackName":"\#(song)","artistName":"\#(artist)","artworkUrl100":"\#(art)"}]}"#.utf8), for: wanted)?.absoluteString
+    AlbumArt.covers(in: Data(#"{"results":[{"trackName":"\#(song)","artistName":"\#(artist)","artworkUrl100":"\#(art)"}]}"#.utf8), for: wanted).first?.absoluteString
 }
 check("cover is found, larger", cover("Song", "Band") == "https://a.mzstatic.com/x/300x300bb.jpg")
 check("wrong song or artist has no cover", cover("Other", "Band") == nil && cover("Song", "Someone") == nil)
 check("covers come only from Apple", cover("Song", "Band", "https://example.com/100x100.jpg") == nil)
-check("no artist, no search", AlbumArt.search(for: track(#"{"title":"Video","isPlaying":true}"#)!) == nil)
-check("search leaves out the brackets", AlbumArt.search(for: wanted)?.absoluteString.contains("Album") == false)
+check("no artist, no search", AlbumArt.searches(for: track(#"{"title":"Video","isPlaying":true}"#)!, region: "IN").isEmpty)
+let searches = AlbumArt.searches(for: wanted, region: "IN")
+check("searches leave out the brackets", !searches.contains { $0.absoluteString.contains("Album") })
+check("Apple's stores come first", searches.map { $0.host } == ["itunes.apple.com", "itunes.apple.com", "musicbrainz.org"] && searches[0].absoluteString.contains("country=IN"))
+check("the US store is searched once", AlbumArt.searches(for: wanted, region: "US").count == 2)
+func albums(_ artist: String) -> [URL] {
+    let album = #"{"release-group":{"id":"76DF3287-6CDA-33EB-8E9A-044B5E15FFDD"}}"#
+    return AlbumArt.covers(in: Data(#"{"recordings":[{"title":"Song","artist-credit":[{"name":"\#(artist)"}],"releases":[\#(album),\#(album)]}]}"#.utf8), for: wanted)
+}
+check("MusicBrainz albums are tried once each", albums("Band").map(\.absoluteString) == ["https://coverartarchive.org/release-group/76df3287-6cda-33eb-8e9a-044b5e15ffdd/front-250"])
+check("MusicBrainz must match too", albums("Someone").isEmpty)
 check("nothing on is fine", track("") == nil && track("null") == nil && track(#"{"title":"","isPlaying":true}"#) == nil)
 
 // Batteries
