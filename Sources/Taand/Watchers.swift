@@ -116,22 +116,40 @@ final class PanelWatcher {
         }
     }
 
-    /// The only thing Taand ever sends out: a song's title and artist, once a
-    /// song. Never for a browser, where a title may be any page or video.
+    /// Sends out a song's title and artist, once a song. Never for a browser, where a title may be any page or video.
     private func findCover() {
         guard model.findsCovers else { searched = nil; return }
         let song = model.track.map { "\($0.title)\n\($0.artist ?? "")" }
         guard song != searched else { return }
         searched = song
         model.cover = nil
-        guard let track = model.track, let player = track.player, !Self.browsers().contains(player),
-              let search = AlbumArt.search(for: track) else { return }
+        guard let track = model.track, let player = track.player, !Self.browsers().contains(player) else { return }
         Task {
-            let web = URLSession(configuration: .ephemeral)
-            guard let (answer, _) = try? await web.data(from: search), let url = AlbumArt.cover(in: answer, for: track),
-                  let (data, _) = try? await web.data(from: url), let image = Thumbnail.small(data), searched == song else { return }
-            model.cover = Picture(image)
+            for search in AlbumArt.searches(for: track, region: Locale.current.region?.identifier ?? "US") {
+                for url in AlbumArt.covers(in: await Self.fetch(search), for: track) {
+                    let image = Thumbnail.small(await Self.fetch(url))
+                    guard searched == song else { return }
+                    if let image { model.cover = Picture(image); return }
+                }
+                guard searched == song else { return }
+            }
         }
+    }
+
+    private static let web = URLSession(configuration: .ephemeral)   // keeps nothing on disk
+
+    /// Empty if it fails. MusicBrainz is often busy for a moment, so then it waits and asks again.
+    private static func fetch(_ url: URL) async -> Data {
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("album-art-lookup/1.0", forHTTPHeaderField: "User-Agent")
+        for _ in 0..<4 {
+            guard let (data, answer) = try? await web.data(for: request) else { return Data() }
+            let status = (answer as? HTTPURLResponse)?.statusCode
+            if status == 200 { return data }
+            guard status == 503 else { return Data() }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        return Data()
     }
 
     private static func browsers() -> [String] {

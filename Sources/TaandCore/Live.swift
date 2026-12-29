@@ -127,27 +127,58 @@ public struct LowBatteryAlerts {
     }
 }
 
-/// Finds a song's cover with Apple's public iTunes search.
+/// Finds a song's cover in public music catalogues.
 public enum AlbumArt {
-    public static func search(for track: Track) -> URL? {
-        guard let artist = track.artist, !artist.isEmpty else { return nil }
-        var url = URLComponents(string: "https://itunes.apple.com/search")!
-        url.queryItems = [URLQueryItem(name: "term", value: "\(artist) \(plain(track.title))"),
-                          URLQueryItem(name: "entity", value: "song"), URLQueryItem(name: "limit", value: "10")]
-        return url.url
+    /// Where to look, in order: Apple's store for the Mac's region, its US store,
+    /// then MusicBrainz, which has fewer songs but isn't tied to a shop.
+    public static func searches(for track: Track, region: String) -> [URL] {
+        guard let artist = track.artist, !artist.isEmpty else { return [] }
+        let title = plain(track.title)
+        let stores = region == "US" ? ["US"] : [region, "US"]
+        let quoted = [title, artist].map { $0.filter { $0 != "\"" && $0 != "\\" } }
+        return stores.compactMap {
+            url("https://itunes.apple.com/search", ["term": "\(artist) \(title)", "entity": "song", "limit": "10", "country": $0])
+        } + [url("https://musicbrainz.org/ws/2/recording",
+                 ["query": "recording:\"\(quoted[0])\" AND artist:\"\(quoted[1])\"", "fmt": "json", "limit": "5"])].compactMap { $0 }
     }
 
-    /// The cover of the first result that has both the same song and artist.
+    /// Covers to try, from results that have both the same song and artist.
     /// No cover is better than a wrong one.
-    public static func cover(in answer: Data, for track: Track) -> URL? {
-        struct Answer: Decodable { let results: [Song] }
+    public static func covers(in answer: Data, for track: Track) -> [URL] {
+        struct Answer: Decodable { let results: [Song]?; let recordings: [Recording]? }
         struct Song: Decodable { let trackName: String?; let artistName: String?; let artworkUrl100: String? }
-        let songs = (try? JSONDecoder().decode(Answer.self, from: answer))?.results ?? []
-        let match = songs.first { same($0.trackName, track.title) && same($0.artistName, track.artist) }
-        guard let small = match?.artworkUrl100,
-              let url = URL(string: small.replacingOccurrences(of: "100x100", with: "300x300")),
-              url.scheme == "https", url.host?.hasSuffix(".mzstatic.com") == true else { return nil }
-        return url
+        struct Recording: Decodable {
+            let title: String
+            let artists: [Artist]?
+            let releases: [Release]?
+            enum CodingKeys: String, CodingKey { case title, artists = "artist-credit", releases }
+        }
+        struct Artist: Decodable { let name: String }
+        struct Release: Decodable {
+            let group: Group?
+            enum CodingKeys: String, CodingKey { case group = "release-group" }
+        }
+        struct Group: Decodable { let id: UUID }
+
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: answer) else { return [] }
+        if let song = answer.results?.first(where: { same($0.trackName, track.title) && same($0.artistName, track.artist) }) {
+            guard let small = song.artworkUrl100,
+                  let url = URL(string: small.replacingOccurrences(of: "100x100", with: "300x300")),
+                  url.scheme == "https", url.host?.hasSuffix(".mzstatic.com") == true else { return [] }
+            return [url]
+        }
+        // MusicBrainz names albums. Not all of them have a cover, so try a few.
+        var albums: [UUID] = []
+        for song in answer.recordings ?? [] where same(song.title, track.title) && same(song.artists?.map(\.name).joined(separator: " "), track.artist) {
+            for album in song.releases?.compactMap(\.group?.id) ?? [] where !albums.contains(album) { albums.append(album) }
+        }
+        return albums.prefix(3).compactMap { URL(string: "https://coverartarchive.org/release-group/\($0.uuidString.lowercased())/front-250") }
+    }
+
+    private static func url(_ address: String, _ query: KeyValuePairs<String, String>) -> URL? {
+        var url = URLComponents(string: address)
+        url?.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        return url?.url
     }
 
     /// Without "(Album Version)" and the like, which differ between services.

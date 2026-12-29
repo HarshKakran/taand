@@ -59,7 +59,7 @@ There is no Dock icon. Quit from the gear in the open panel.
 ## Status
 
 Builds and runs on macOS 27 with the Command Line Tools alone. The rules in
-`TaandCore` have 70 checks: `swift run taand-check`.
+`TaandCore` have 74 checks: `swift run taand-check`.
 
 ## Privacy
 
@@ -69,7 +69,8 @@ It saves nothing you copy or park to disk, and goes online for two things only:
   and sees your IP address, as any website does. Ookla's own
   [privacy policy](https://www.speedtest.net/about/privacy) applies to its tool.
 - **Album covers.** It sends a song's title and artist to Apple's iTunes search,
-  once a song while the panel is open. It never does so for a plain browser tab,
+  and to MusicBrainz if Apple has no match, once a song while the panel is open.
+  MusicBrainz covers come from the Internet Archive. It never does so for a plain browser tab,
   whose title may be any page or video. The gear has a switch to turn it off.
 
 Copies that password managers mark as private are skipped before they are read.
