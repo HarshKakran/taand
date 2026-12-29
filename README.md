@@ -11,7 +11,7 @@ where you put things up out of the way.
 | Next meeting | Shows a countdown, and a Join button for Zoom, Meet, Teams and Webex links. |
 | Music | Shows what's playing in any app or browser, with its cover, the time, and previous, play/pause and next. |
 | Batteries | Shows how full this Mac and each connected Bluetooth device is, if the device says. Opens for a few seconds when a device other than the Mac drops to 20%. |
-| Speed test | Measures download, upload and delay, only when you start it. It uses Ookla's nearest server if you have installed their tool, or else Cloudflare or Apple. A test takes up to 30 seconds and can use over 100 MB. |
+| Speed test | Measures download, upload and delay, only when you start it. Names the server it used. A test takes up to 30 seconds and can use over 100 MB. |
 | Focus timer | Counts down 5, 15, 25 or 50 minutes, then opens with a sound. |
 | Settings | Start at login, album art lookup, and Quit. |
 
@@ -43,6 +43,16 @@ There is no Dock icon. Quit from the gear in the open panel.
   once that account is added in System Settings under Internet Accounts.
 - **Clipboard:** newer macOS versions may ask whether Taand can paste from
   other apps. The Copied list needs a yes.
+- **Speed test:** works as it is, using Cloudflare's test, or Apple's
+  `networkQuality` when Cloudflare has had enough tests for the hour. For servers
+  nearer to you, install Ookla's tool. Run it once yourself to read and accept
+  its terms, which allow personal, non-commercial use only:
+
+  ```sh
+  brew tap teamookla/speedtest
+  brew install speedtest
+  speedtest
+  ```
 - Start the bundled app, not `swift run Taand`. Without the bundle, macOS has
   no reason text to show and will stop it when it asks for the calendar.
 
@@ -53,22 +63,26 @@ Builds and runs on macOS 27 with the Command Line Tools alone. The rules in
 
 ## Privacy
 
-It saves nothing you copy or park to disk, and goes online for
-two things only: a speed test when you start one, which talks to Ookla, Cloudflare or Apple,
-and album covers. For covers it sends a song's title and artist to Apple's iTunes
-search, once a song while the panel is open. It never does so for a plain
-browser tab, whose title may be any page or video. The gear has a switch to turn
-it off.
+It saves nothing you copy or park to disk, and goes online for two things only:
 
-Copies that password managers mark as private are skipped before they are read. That relies on the
-app marking them: a password copied from a plain note is kept like other text.
+- **Speed tests**, when you start one. Ookla, Cloudflare or Apple runs the test
+  and sees your IP address, as any website does. Ookla's own
+  [privacy policy](https://www.speedtest.net/about/privacy) applies to its tool.
+- **Album covers.** It sends a song's title and artist to Apple's iTunes search,
+  once a song while the panel is open. It never does so for a plain browser tab,
+  whose title may be any page or video. The gear has a switch to turn it off.
+
+Copies that password managers mark as private are skipped before they are read.
+That relies on the app marking them: a password copied from a plain note is kept
+like other text.
 
 ## How it's put together
 
 - `Sources/TaandCore` holds every rule that doesn't need a Mac, so it can be
   checked anywhere. Start reading here.
-- `Sources/Taand/Watchers.swift` has three small watchers that write to
-  `AppModel`. The views only read from it.
+- `Sources/Taand/Watchers.swift` has the small classes that watch the
+  clipboard, music, batteries and calendar and run speed tests. They write to
+  `AppModel`, which the views read from.
 - `Sources/Taand/NotchController.swift` places one see-through panel that never
   changes size. Only the shape drawn inside it does, which keeps the edges steady.
 - It uses public Apple APIs, except for music. macOS keeps that in a private
@@ -87,7 +101,7 @@ app marking them: a password copied from a plain note is kept like other text.
 Checked on 25 December 2026, from their own pages.
 
 - **[Veylit](https://github.com/code-savan/veylit)**, from the reel. MIT license.
-  Does all of the above and much more. Its README says it sends an anonymous
+  Does most of the above and much more. Its README says it sends an anonymous
   usage count, which can be turned off, and that it isn't notarized by Apple.
 - **[boring.notch](https://github.com/TheBoredTeam/boring.notch)**, the most
   established, with about 11,500 stars. GPL-3.0, so a version you share has to
