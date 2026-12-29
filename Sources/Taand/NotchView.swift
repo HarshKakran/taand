@@ -379,7 +379,7 @@ struct SpeedPage: View {
             }
             HStack {
                 Text(status).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).monospacedDigit().lineLimit(1)
-                    .help("Servers are named by the code of the nearest airport")
+                    .help(status)
                 Spacer()
                 switch run.phase {
                 case .notRun: Pill("Start test", isOn: true) { model.startSpeedTest() }
@@ -394,7 +394,7 @@ struct SpeedPage: View {
     private var status: String {
         let place = run.server.map { " · \($0)" } ?? ""
         switch run.phase {
-        case .notRun: return "Takes about 13 seconds and up to 150 MB"
+        case .notRun: return "Takes 20 to 30 seconds, often over 100 MB"
         case .delay: return "Finding a server…"
         case .down: return "Testing download…" + place
         case .up: return "Testing upload…" + place
@@ -461,7 +461,7 @@ struct Graph: View {
             // The first moments only fill buffers and would dwarf the rest.
             let spots = zip(line.times, line.speeds).filter { $0.0 > 1.5 }
             guard spots.count > 1, let top = spots.map(\.1).max(), top > 0, let first = spots.first?.0, let last = spots.last?.0 else { return }
-            let across = (isActive ? max(last, SpeedTester.seconds) : last) - first
+            let across = (isActive ? max(last, line.expectedSeconds) : last) - first
             let places = spots.map { CGPoint(x: ($0.0 - first) / across * size.width, y: size.height - $0.1 / top * (size.height - 4)) }
             var edge = Path()
             edge.addLines(places)

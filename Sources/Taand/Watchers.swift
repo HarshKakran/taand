@@ -178,7 +178,9 @@ final class PanelWatcher {
         """
 }
 
-/// Measures the internet connection, only when asked. Cloudflare answers from
+/// Measures the internet connection, only when asked. Ookla's `speedtest` has the
+/// nearest servers, but its licence means people install it themselves. Without
+/// it Cloudflare is next, which answers from
 /// its nearest city but allows just a few tests an hour, so Apple's
 /// `networkQuality` steps in while Cloudflare wants a break. With Cloudflare, and each direction
 /// stops after six seconds or its data limit, whichever comes first.
@@ -198,12 +200,35 @@ final class SpeedTester {
     private func start() {
         stop()
         test = Task {
+            if await askOokla() || Task.isCancelled { return }
             if cloudflareRestsUntil < Date() {
                 guard let wait = await askCloudflare() else { return }
                 cloudflareRestsUntil = Date() + Double(wait)
             }
             await askApple()
         }
+    }
+
+    /// False if Ookla's tool is missing or didn't finish.
+    private func askOokla() async -> Bool {
+        // Where Homebrew puts it. Apps don't get the Terminal's search path.
+        guard let tool = ["/opt/homebrew/bin/speedtest", "/usr/local/bin/speedtest"].first(where: FileManager.default.isExecutableFile) else { return false }
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = ["-f", "jsonl", "--progress-update-interval=200"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        model.speedTest.phase = .delay
+        guard (try? process.run()) != nil else { return false }
+        await withTaskCancellationHandler {
+            do {
+                for try await line in out.fileHandleForReading.bytes.lines where !Task.isCancelled { model.speedTest.add(ookla: line) }
+            } catch {}
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+        return !Task.isCancelled && model.speedTest.phase == .done
     }
 
     private func askApple() async {
@@ -222,6 +247,7 @@ final class SpeedTester {
 
     /// Returns the seconds to wait if Cloudflare wants a break.
     private func askCloudflare() async -> Int? {
+        model.speedTest = SpeedRun()
         model.speedTest.phase = .delay
         await measureDelay()
         for (phase, line, limit) in [(SpeedRun.Phase.down, \SpeedRun.down, 100_000_000), (.up, \.up, 50_000_000)] {

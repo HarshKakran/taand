@@ -172,10 +172,34 @@ public struct SpeedRun: Equatable {
     public var down = SpeedLine()
     public var up = SpeedLine()
     public var delay: Int?       // milliseconds there and back
-    public var server: String?   // whose it is and the airport code of its city
+    public var server: String?   // whose it is, and where
     public var megabytes: Int { Int((Double(down.total + up.total) / 1e6).rounded()) }
 
     public init() {}
+
+    /// Takes in one line of Ookla's `speedtest -f jsonl`, which reports as it goes.
+    public mutating func add(ookla line: String) {
+        struct Moment: Decodable { let bandwidth: Double; let bytes, elapsed: Int }   // bytes a second, milliseconds
+        struct Ping: Decodable { let latency: Double }
+        struct Place: Decodable { let name, location: String }
+        struct Event: Decodable { let type: String; let ping: Ping?; let download, upload: Moment?; let server: Place? }
+        guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else { return }
+        if let place = event.server { server = place.name + ", " + place.location }
+        if let ping = event.ping { delay = Int(ping.latency.rounded()) }
+        for (moment, path) in [(event.download, \SpeedRun.down), (event.upload, \.up)] {
+            guard let moment else { continue }
+            self[keyPath: path].expectedSeconds = 15
+            self[keyPath: path].add(moment.bytes, at: Double(moment.elapsed) / 1000)
+            if event.type == "result" { self[keyPath: path].measured = moment.bandwidth * 8 / 1e6 }
+        }
+        switch event.type {
+        case "testStart", "ping": phase = .delay
+        case "download": phase = .down
+        case "upload": phase = .up
+        case "result": phase = .done
+        default: break
+        }
+    }
 
     /// What Apple's `networkQuality -c` measured.
     public static func read(_ json: Data) -> SpeedRun? {
@@ -203,10 +227,11 @@ public struct SpeedLine: Equatable {
     private var points: [Point] = []
     private struct Point: Equatable { let time: Double; let bytes: Int }
 
-    private var measured: Double?
+    /// The final speed, when the tool that ran the test worked it out.
+    var measured: Double?
+    public var expectedSeconds = 6.0   // how long this direction may take
 
     public init() {}
-    /// A speed something else worked out.
     init(measured: Double, bytes: Int) { self.measured = measured; add(bytes, at: 0) }
     public mutating func add(_ bytes: Int, at time: Double) { points.append(Point(time: time, bytes: bytes)) }
 
@@ -217,7 +242,7 @@ public struct SpeedLine: Equatable {
     public var times: [Double] { points.dropFirst().map(\.time) }
     public var now: Double? { speeds.last }
     /// The overall speed. Connections start slowly, so the first third is left out.
-    public var overall: Double? { points.count < 3 ? measured : speed(from: points.count / 3, to: points.count - 1) }
+    public var overall: Double? { measured ?? (points.count < 3 ? nil : speed(from: points.count / 3, to: points.count - 1)) }
 
     private func speed(from a: Int, to b: Int) -> Double {
         let time = points[b].time - points[a].time
