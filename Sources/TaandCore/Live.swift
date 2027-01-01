@@ -1,23 +1,42 @@
 import Foundation
 
-public struct Meeting: Equatable {
+/// Anything in the calendar: a meeting, an errand, or a whole day off.
+public struct CalendarEvent: Equatable, Identifiable {
     public let title: String
     public let start: Date
     public let end: Date
     public let isAllDay: Bool
     public let declined: Bool
     public let joinURL: URL?
+    /// The calendar's colour: red, green and blue from 0 to 1.
+    public let color: [Double]
+    public var id: String { "\(title)|\(start.timeIntervalSince1970)|\(end.timeIntervalSince1970)" }
 
-    public init(title: String, start: Date, end: Date, isAllDay: Bool = false, declined: Bool = false, joinURL: URL? = nil) {
-        self.title = title; self.start = start; self.end = end
-        self.isAllDay = isAllDay; self.declined = declined; self.joinURL = joinURL
+    public init(title: String, start: Date, end: Date, isAllDay: Bool = false, declined: Bool = false,
+                joinURL: URL? = nil, color: [Double] = [1, 0.6, 0]) {
+        self.title = title; self.start = start; self.end = end; self.isAllDay = isAllDay
+        self.declined = declined; self.joinURL = joinURL; self.color = color
     }
 
-    /// The meeting worth showing: the soonest one ahead, or one that began in
-    /// the last ten minutes, since that is the one you are late for.
-    public static func next(in all: [Meeting], now: Date) -> Meeting? {
-        all.filter { !$0.isAllDay && !$0.declined && $0.end > now && $0.start > now.addingTimeInterval(-600) }
-            .min { $0.start < $1.start }
+    public var alerts: Bool { !isAllDay && !declined }
+
+    /// The event worth showing: the soonest one today, or one that began in the
+    /// last ten minutes, since that is the one you are late for. Then come
+    /// today's all-day events, and after those whatever is next.
+    public static func next(in all: [CalendarEvent], now: Date, calendar: Calendar = .current) -> CalendarEvent? {
+        let open = all.filter { !$0.declined && $0.end > now }.sorted { $0.start < $1.start }
+        return open.first { !$0.isAllDay && $0.start > now.addingTimeInterval(-600) && calendar.isDate(max($0.start, now), inSameDayAs: now) }
+            ?? open.first { $0.isAllDay && $0.start <= now }
+            ?? open.first { $0.start > now }
+    }
+
+    /// Today's or tomorrow's events that aren't over, all-day ones first.
+    public static func list(from all: [CalendarEvent], tomorrow: Bool, now: Date, calendar: Calendar = .current) -> [CalendarEvent] {
+        let midnight = calendar.startOfDay(for: now)
+        guard let from = calendar.date(byAdding: .day, value: tomorrow ? 1 : 0, to: midnight),
+              let to = calendar.date(byAdding: .day, value: 1, to: from) else { return [] }
+        return all.filter { !$0.declined && $0.end > max(now, from) && $0.start < to && (!tomorrow || $0.isAllDay || $0.start >= from) }
+            .sorted { ($0.isAllDay ? 0 : 1, $0.start, $0.title) < ($1.isAllDay ? 0 : 1, $1.start, $1.title) }
     }
 
     public func countdown(now: Date) -> String {
@@ -25,6 +44,31 @@ public struct Meeting: Equatable {
         if minutes <= 0 { return "now" }
         if minutes < 60 { return "\(minutes)m" }
         return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+}
+
+/// Decides when the notch counts down to an event, and when it says one is starting.
+public struct EventAlerts {
+    public static let lead: TimeInterval = 300
+    private var announced: Set<String> = []
+    public init() {}
+
+    /// The event to count down to: the soonest that starts within five minutes.
+    public static func countdown(in all: [CalendarEvent], now: Date) -> CalendarEvent? {
+        all.filter { $0.alerts && $0.start > now && $0.start <= now.addingTimeInterval(lead) }.min { $0.start < $1.start }
+    }
+
+    /// Events that have just begun, each given once. A minute's grace covers a
+    /// late timer. After longer, such as the Mac sleeping, it would be old news.
+    public mutating func starting(in all: [CalendarEvent], now: Date) -> [CalendarEvent] {
+        let fresh = all.filter { $0.alerts && $0.start <= now && $0.start > now.addingTimeInterval(-60) && !announced.contains($0.id) }
+        announced.formUnion(fresh.map(\.id))
+        return fresh
+    }
+
+    /// When to look again, so neither alert waits for the next routine look.
+    public static func nextMoment(in all: [CalendarEvent], now: Date) -> Date? {
+        all.filter(\.alerts).flatMap { [$0.start.addingTimeInterval(-lead), $0.start] }.filter { $0 > now }.min()
     }
 }
 

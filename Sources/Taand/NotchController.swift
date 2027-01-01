@@ -54,7 +54,8 @@ final class NotchController: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.alert = { [weak self] in self?.alert($0, page: $1) }
-        watchers = [ClipboardWatcher(model: model), CalendarWatcher(model: model), whileOpen, SpeedTester(model: model), Shortcut { [weak self] in self?.toggle() }]
+        model.bannerChanged = { [weak self] in self?.pointerMoved() }
+        watchers = [ClipboardWatcher(model: model), CalendarWatcher(model: model), FocusGuard(model: model), whileOpen, SpeedTester(model: model), Shortcut { [weak self] in self?.toggle() }]
         place()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.place() }
@@ -136,7 +137,9 @@ final class NotchController: NSObject, NSApplicationDelegate {
     }
 
     private func isInside() -> Bool {
-        layout?.hotRect(open: gate.isOpen).contains(NSEvent.mouseLocation) ?? false
+        // Reaching for a notification's button shouldn't open the panel over it.
+        if !gate.isOpen, !model.banners.isEmpty { return false }
+        return layout?.hotRect(open: gate.isOpen).contains(NSEvent.mouseLocation) ?? false
     }
 
     private func pointerMoved() {
@@ -153,9 +156,11 @@ final class NotchController: NSObject, NSApplicationDelegate {
         show()
     }
 
-    /// Clicks go through to whatever is underneath unless the panel is open.
+    /// Clicks go through to whatever is underneath, unless the panel is open or
+    /// the pointer is on a notification.
     private func show() {
-        if panel?.ignoresMouseEvents != !gate.isOpen { panel?.ignoresMouseEvents = !gate.isOpen }
+        let takesClicks = gate.isOpen || (!model.banners.isEmpty && layout?.bannerRect.contains(NSEvent.mouseLocation) == true)
+        if panel?.ignoresMouseEvents != !takesClicks { panel?.ignoresMouseEvents = !takesClicks }
         if model.isOpen != gate.isOpen {
             model.now = Date()
             model.isOpen = gate.isOpen

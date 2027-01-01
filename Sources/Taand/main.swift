@@ -1,5 +1,7 @@
 import AppKit
 
+if FirefoxRelay.isWanted { FirefoxRelay.run() }
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let controller = NotchController()

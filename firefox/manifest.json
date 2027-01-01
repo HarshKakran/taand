@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "Taand focus",
+  "version": "1.0",
+  "description": "Lets the Taand app on this Mac block distracting pages while its focus timer runs.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "focus@taand.local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["browsingActivity"] }
+    }
+  },
+  "permissions": ["tabs", "nativeMessaging"],
+  "background": { "scripts": ["background.js"] }
+}

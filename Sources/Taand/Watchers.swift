@@ -375,6 +375,9 @@ final class CalendarWatcher {
     private let model: AppModel
     private let store = EKEventStore()
     private var timer: Timer?
+    /// Fires exactly when a countdown begins or an event starts.
+    private var moment: Timer?
+    private var alerts = EventAlerts()
 
     init(model: AppModel) {
         self.model = model
@@ -392,12 +395,8 @@ final class CalendarWatcher {
     }
 
     private func ask() {
-        guard EKEventStore.authorizationStatus(for: .event) == .notDetermined else {
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
-                NSWorkspace.shared.open(url)
-            }
-            return
-        }
+        guard EKEventStore.authorizationStatus(for: .event) == .notDetermined else { return NSWorkspace.shared.openSettings("Privacy_Calendars") }
+        Signing.offer()
         Task { @MainActor in
             _ = try? await store.requestFullAccessToEvents()
             refresh()
@@ -415,17 +414,40 @@ final class CalendarWatcher {
         case .notDetermined: model.calendarAccess = .notAsked
         default: model.calendarAccess = .refused
         }
-        guard model.calendarAccess == .allowed else { model.meeting = nil; return }
+        model.events = model.calendarAccess == .allowed ? read(now: now) : []
+        model.event = CalendarEvent.next(in: model.events, now: now)
+        model.countdown = EventAlerts.countdown(in: model.events, now: now)
+        for event in alerts.starting(in: model.events, now: now) { announce(event) }
 
-        let span = store.predicateForEvents(withStart: now.addingTimeInterval(-3600), end: now.addingTimeInterval(12 * 3600), calendars: nil)
-        let meetings = store.events(matching: span).map { event in
-            Meeting(
+        moment?.invalidate()
+        if let next = EventAlerts.nextMoment(in: model.events, now: now) {
+            let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+            RunLoop.main.add(timer, forMode: .common)
+            moment = timer
+        }
+    }
+
+    private func read(now: Date) -> [CalendarEvent] {
+        let today = Calendar.current.startOfDay(for: now)
+        let end = Calendar.current.date(byAdding: .day, value: 2, to: today) ?? now
+        var seen: Set<String> = []   // the same event can be in two calendars
+        return store.events(matching: store.predicateForEvents(withStart: today, end: end, calendars: nil)).map { event in
+            let color = event.calendar?.color.usingColorSpace(.sRGB)
+            return CalendarEvent(
                 title: event.title ?? "Untitled",
                 start: event.startDate, end: event.endDate,
                 isAllDay: event.isAllDay,
-                declined: event.attendees?.first { $0.isCurrentUser }?.participantStatus == .declined,
-                joinURL: JoinLink.find(in: [event.url?.absoluteString, event.location, event.notes]))
-        }
-        model.meeting = Meeting.next(in: meetings, now: now)
+                declined: event.status == .canceled || event.attendees?.first { $0.isCurrentUser }?.participantStatus == .declined,
+                joinURL: JoinLink.find(in: [event.url?.absoluteString, event.location, event.notes]),
+                color: color.map { [$0.redComponent, $0.greenComponent, $0.blueComponent].map(Double.init) } ?? [1, 0.6, 0])
+        }.filter { seen.insert($0.id).inserted }
+    }
+
+    private func announce(_ event: CalendarEvent) {
+        var banner = Banner(id: "event:" + event.id, symbol: "calendar", title: event.title,
+                            detail: "Starting now, until \(event.end.formatted(date: .omitted, time: .shortened))", seconds: 25)
+        if let url = event.joinURL { banner.actions = [.init("Join", isMain: true) { [model] in model.join(url) }] }
+        banner.actions.insert(.init("Dismiss") {}, at: 0)
+        model.show(banner)
     }
 }

@@ -21,6 +21,13 @@ mkdir -p "$APP/Contents/MacOS"
 rm -f "$APP/Contents/MacOS/Taand"   # never overwrite a copy that may be running
 cp "$(swift build $OLD -c release --show-bin-path)/Taand" "$APP/Contents/MacOS/Taand"
 
+mkdir -p "$APP/Contents/Resources"
+cp scripts/certificate.sh "$APP/Contents/Resources/"
+rm -rf "$APP/Contents/Resources/firefox" "$APP/Contents/Resources/taand-firefox.xpi"
+cp -R firefox "$APP/Contents/Resources/firefox"
+# The signed add-on, once Mozilla has returned it. See the README.
+if [ -e taand-firefox.xpi ]; then cp taand-firefox.xpi "$APP/Contents/Resources/"; fi
+
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -35,12 +42,17 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSCalendarsFullAccessUsageDescription</key>
-  <string>Taand shows your next meeting in the notch. Nothing leaves your Mac.</string>
+  <string>Taand shows your events in the notch. Nothing leaves your Mac.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>While the focus timer runs, Taand checks which page is open to block distracting ones. Addresses are never saved.</string>
 </dict>
 </plist>
 PLIST
 
-# A local signature, only good on this Mac. macOS ties calendar access to it,
-# so a rebuild with changed code may ask again.
-codesign --force --sign - "$APP"
+# macOS ties permissions to the signature. With the certificate that
+# scripts/certificate.sh makes, they last. Without it, macOS may ask again
+# after a build with changed code.
+ID=-
+if security find-identity -p codesigning | grep -q '"Taand Local Signing"'; then ID="Taand Local Signing"; fi
+codesign --force --sign "$ID" "$APP"
 echo "Built $APP. Start it with: open $APP"
