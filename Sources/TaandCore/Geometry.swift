@@ -6,6 +6,8 @@ import Foundation
 /// Where things sit on screen. AppKit coordinates: y grows upwards.
 public struct NotchLayout: Equatable {
     public static let openSize = CGSize(width: 460, height: 254)
+    /// A notification, below the camera.
+    public static let bannerSize = CGSize(width: 400, height: 58)
 
     public let screen: CGRect
     public let notch: CGSize
@@ -35,6 +37,9 @@ public struct NotchLayout: Equatable {
         r.size.height += 4
         return r
     }
+
+    /// The whole notification, with the strip beside the camera.
+    public var bannerRect: CGRect { topCentred(CGSize(width: Self.bannerSize.width, height: notch.height + Self.bannerSize.height)) }
 
     private func topCentred(_ s: CGSize) -> CGRect {
         CGRect(x: screen.midX - s.width / 2, y: screen.maxY - s.height, width: s.width, height: s.height)

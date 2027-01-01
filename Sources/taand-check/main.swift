@@ -82,19 +82,90 @@ check("missing files drop off", shelf.files == [b])
 shelf.add((0..<20).map { URL(fileURLWithPath: "/tmp/\($0)") })
 check("shelf is capped", shelf.files.count == 12)
 
-// Meetings
-let allDay = Meeting(title: "Holiday", start: mins(-60), end: mins(900), isAllDay: true)
-let no = Meeting(title: "Declined", start: mins(1), end: mins(30), declined: true)
-let late = Meeting(title: "Started", start: mins(-5), end: mins(25))
-let old = Meeting(title: "Long one", start: mins(-40), end: mins(20))
-let soon = Meeting(title: "Soon", start: mins(12), end: mins(40))
-check("skips all-day and declined", Meeting.next(in: [allDay, no, soon], now: t0) == soon)
-check("one you're late for comes first", Meeting.next(in: [soon, late], now: t0) == late)
-check("one long under way gives way", Meeting.next(in: [old, soon], now: t0) == soon)
-check("empty calendar is fine", Meeting.next(in: [], now: t0) == nil)
+// Events
+var utc = Calendar(identifier: .gregorian)
+utc.timeZone = TimeZone(identifier: "UTC")!   // t0 is 08:00 there
+func event(_ title: String, _ from: Double, _ to: Double, allDay: Bool = false, declined: Bool = false) -> CalendarEvent {
+    CalendarEvent(title: title, start: mins(from), end: mins(to), isAllDay: allDay, declined: declined)
+}
+func next(_ all: [CalendarEvent]) -> String? { CalendarEvent.next(in: all, now: t0, calendar: utc)?.title }
+let allDay = event("Holiday", -480, 960, allDay: true)
+let no = event("Declined", 1, 30, declined: true)
+let late = event("Started", -5, 25), old = event("Long one", -40, 20), soon = event("Soon", 12, 40)
+let tomorrow = event("Tomorrow", 24 * 60, 25 * 60), dayOff = event("Day off", 960, 960 + 1440, allDay: true)
+check("a timed event comes before an all-day one", next([allDay, no, soon]) == "Soon")
+check("one you're late for comes first", next([soon, late]) == "Started")
+check("one long under way gives way", next([old, soon]) == "Soon")
+check("an all-day event shows when nothing else is left today", next([tomorrow, allDay]) == "Holiday")
+check("then tomorrow's", next([tomorrow, no]) == "Tomorrow" && next([dayOff]) == "Day off")
+check("empty calendar is fine", next([]) == nil)
 check("countdowns read right", soon.countdown(now: t0) == "12m" && late.countdown(now: t0) == "now"
-    && Meeting(title: "", start: mins(125), end: mins(130)).countdown(now: t0) == "2h 5m"
-    && Meeting(title: "", start: mins(60), end: mins(90)).countdown(now: t0) == "1h")
+    && event("", 125, 130).countdown(now: t0) == "2h 5m" && event("", 60, 90).countdown(now: t0) == "1h")
+func list(_ tomorrow: Bool, _ all: [CalendarEvent]) -> [String] { CalendarEvent.list(from: all, tomorrow: tomorrow, now: t0, calendar: utc).map(\.title) }
+let everything = [tomorrow, soon, no, dayOff, allDay, event("Over", -90, -30), late, event("Late night", 900, 1000)]
+check("today's list", list(false, everything) == ["Holiday", "Started", "Soon", "Late night"])
+check("tomorrow's list doesn't repeat tonight's", list(true, everything) == ["Day off", "Tomorrow"])
+
+// Event alerts
+let in4 = event("In four", 4, 30), in5 = event("In five", 5, 30)
+check("counts down in the last five minutes", EventAlerts.countdown(in: [soon, in5, in4], now: t0) == in4 && EventAlerts.countdown(in: [soon], now: t0) == nil)
+check("no countdown for all-day, declined or started", EventAlerts.countdown(in: [event("", 2, 9, allDay: true), no, late, event("", 0, 9)], now: t0) == nil)
+var eventAlerts = EventAlerts()
+check("not announced early", eventAlerts.starting(in: [in4], now: mins(3.99)).isEmpty)
+check("announced at the start, once", eventAlerts.starting(in: [in4], now: mins(4)) == [in4] && eventAlerts.starting(in: [in4], now: mins(4.3)).isEmpty)
+check("old news isn't announced", eventAlerts.starting(in: [late], now: t0).isEmpty)
+check("a moved event is announced again", eventAlerts.starting(in: [event("In four", 6, 30)], now: mins(6)).count == 1)
+check("looks again right on time", EventAlerts.nextMoment(in: [soon, allDay, no], now: t0) == mins(7) && EventAlerts.nextMoment(in: [in4], now: t0) == mins(4)
+    && EventAlerts.nextMoment(in: [late], now: t0) == nil)
+
+// Blocking
+func page(_ s: String) -> URL { URL(string: s)! }
+var keeper = Gatekeeper()
+func verdict(_ s: String, _ now: Date = t0) -> Gatekeeper.Verdict { keeper.verdict(on: page(s), list: Blocked.standard, now: now) }
+check("social sites are blocked", verdict("https://www.instagram.com/reels/") == .blocked("Instagram") && verdict("https://old.reddit.com/r/swift") == .blocked("Reddit")
+    && verdict("https://x.com/home") == .blocked("X") && verdict("https://web.whatsapp.com") == .blocked("WhatsApp"))
+check("look-alike sites aren't", verdict("https://netflix.com") == .fine && verdict("https://notreddit.com") == .fine && verdict("https://reddit.com.example.org") == .fine
+    && verdict("https://example.org/?next=instagram.com") == .fine)
+check("LinkedIn starts switched off", verdict("https://www.linkedin.com/feed") == .fine)
+check("videos and Shorts are judged", verdict("https://www.youtube.com/watch?list=a&v=aircAruvnKk&t=3") == .judge("aircAruvnKk")
+    && verdict("https://www.youtube.com/shorts/fwBIZRq-vzY") == .judge("fwBIZRq-vzY") && verdict("https://youtu.be/aircAruvnKk?t=3") == .judge("aircAruvnKk"))
+check("YouTube Music, home and search are fine", ["https://music.youtube.com/watch?v=aircAruvnKk", "https://www.youtube.com/", "https://www.youtube.com/results?search_query=a", "about:blank"]
+    .allSatisfy { verdict($0) == .fine })
+let video = Gatekeeper.key(video: "aircAruvnKk")
+keeper.allow("Instagram", until: mins(5)); keeper.allow(video, until: mins(25))
+check("a pass lasts as long as it says", verdict("https://instagram.com", mins(4)) == .fine && verdict("https://instagram.com", mins(5)) == .blocked("Instagram"))
+check("a pass is for one thing only", verdict("https://youtu.be/aircAruvnKk") == .fine && verdict("https://youtu.be/fwBIZRq-vzY") == .judge("fwBIZRq-vzY") && verdict("https://x.com") == .blocked("X"))
+keeper.refuse(video: "fwBIZRq-vzY")
+check("a refused video stays blocked until allowed", verdict("https://youtu.be/fwBIZRq-vzY") == .blocked(Gatekeeper.key(video: "fwBIZRq-vzY")))
+keeper.allow(Gatekeeper.key(video: "fwBIZRq-vzY"), until: mins(5))
+check("and can be allowed after all", verdict("https://youtu.be/fwBIZRq-vzY") == .fine)
+check("apps are blocked by identifier", keeper.verdict(onApp: "com.hnc.Discord", list: Blocked.standard, now: t0) == .blocked("Discord")
+    && keeper.verdict(onApp: "com.apple.finder", list: Blocked.standard, now: t0) == .fine)
+check("the list can block all of YouTube", keeper.verdict(on: page("https://youtu.be/a"), list: [Blocked("YouTube", hosts: ["youtube.com", "youtu.be"])], now: t0) == .blocked("YouTube"))
+check("sites are found in what's typed", Blocked.host(in: " https://www.Example.com/a?b ") == "example.com" && Blocked.host(in: "news.example.com") == "news.example.com")
+check("nonsense isn't a site", ["", "hello", "two words.com", "www.com", ".com"].allSatisfy { Blocked.host(in: $0) == nil })
+check("the first list has no doubles", Set(Blocked.standard.map(\.id)).count == Blocked.standard.count)
+
+// Judging videos
+check("the model's answers are read", ["learning", "Learning.", "tutorial", "lessons", "explaining"].allSatisfy(VideoQuestion.isLearning))
+check("anything else leads to the question", ["fun", "music", "", "not fun, learning", "I can't help"].allSatisfy { !VideoQuestion.isLearning($0) })
+check("a title stays on one line", !VideoQuestion.ask(title: "Cats\nDogs / X: learning", channel: "A\r\nB").contains(where: \.isNewline))
+
+// The phone
+let hook = PhoneSignal.address(in: " https://trigger.macrodroid.com/abc-123/taand\n")
+check("only MacroDroid's address is taken", hook != nil && ["http://trigger.macrodroid.com/a/b", "https://trigger.macrodroid.com.example.org/a/b", "https://trigger.macrodroid.com/a", "hello", ""]
+    .allSatisfy { PhoneSignal.address(in: $0) == nil })
+check("the phone gets the end and the seconds left", PhoneSignal.message(to: hook!, end: mins(25), now: t0)?.query == "taand_end=1800001500&taand_seconds=1500")
+check("stopping lifts the block", PhoneSignal.message(to: hook!, end: nil, now: t0)?.query == "taand_end=0&taand_seconds=0")
+
+// Firefox
+let pages = [FirefoxMessage.Page(tab: 1, url: "https://a.example", isPrivate: false), FirefoxMessage.Page(tab: 2, url: "https://b.example/é", isPrivate: true)]
+var wire = pages.map { FirefoxMessage.pack($0) }.reduce(Data(), +), received: [FirefoxMessage.Page] = [], buffer = Data()
+for byte in wire { buffer.append(byte); received += FirefoxMessage.unpack(FirefoxMessage.Page.self, from: &buffer) }
+check("messages survive arriving in pieces", received == pages && buffer.isEmpty)
+check("messages that arrive together are split", FirefoxMessage.unpack(FirefoxMessage.Page.self, from: &wire) == pages)
+var junk = Data([255, 255, 255, 255, 1, 2])
+check("junk is dropped", FirefoxMessage.unpack(FirefoxMessage.Page.self, from: &junk).isEmpty && junk.isEmpty)
 
 // Join links
 func link(_ s: String) -> String? { JoinLink.find(in: [nil, s])?.absoluteString }

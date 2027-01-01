@@ -33,8 +33,12 @@ struct NotchView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Closed, it is exactly the notch, so nothing shows around the cut-out.
-    private var size: CGSize { model.isOpen ? NotchLayout.openSize : model.notchSize }
-    private var shape: NotchShape { NotchShape(flare: model.isOpen ? 10 : 0, corner: model.isOpen ? 24 : 9) }
+    private var banner: Banner? { model.isOpen ? nil : model.banners.first }
+    private var size: CGSize {
+        if banner != nil { return CGSize(width: NotchLayout.bannerSize.width, height: model.notchSize.height + NotchLayout.bannerSize.height) }
+        return model.isOpen ? NotchLayout.openSize : model.notchSize
+    }
+    private var shape: NotchShape { NotchShape(flare: model.isOpen || banner != nil ? 10 : 0, corner: model.isOpen || banner != nil ? 24 : 9) }
 
     private var motion: Animation {
         if reduceMotion { return .easeOut(duration: 0.15) }
@@ -49,6 +53,12 @@ struct NotchView: View {
             .opacity(model.isOpen ? 1 : 0)
             .allowsHitTesting(model.isOpen)
             .accessibilityHidden(!model.isOpen)
+            .overlay(alignment: .top) {
+                if let banner {
+                    BannerView(model: model, banner: banner).frame(width: NotchLayout.bannerSize.width, height: NotchLayout.bannerSize.height)
+                        .padding(.top, model.notchSize.height).transition(.opacity)
+                }
+            }
             .frame(width: size.width, height: size.height, alignment: .top)
             .clipShape(shape)
             .background { Backdrop(shape: shape, isOpen: model.isOpen, notchHeight: model.notchSize.height) }
@@ -58,7 +68,11 @@ struct NotchView: View {
                 model.page = .shelf
                 return model.shelf.add(urls) > 0
             } isTargeted: { model.isDropping = $0 }
+            .overlay(alignment: .top) {
+                if let event = model.countdown, !model.isOpen, banner == nil { CountdownLine(start: event.start, notch: model.notchSize).transition(.opacity) }
+            }
             .animation(motion, value: model.isOpen)
+            .animation(motion, value: banner?.id)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .environment(\.colorScheme, .dark)
     }
@@ -111,8 +125,13 @@ struct OpenPanel: View {
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.orange))
             }
             HStack(spacing: 8) {
-                MeetingCard(model: model).frame(maxWidth: model.track == nil ? .infinity : 150)
-                if let track = model.track { SongCard(model: model, track: track) }
+                if let banner = model.banners.first {
+                    BannerView(model: model, banner: banner).frame(maxHeight: .infinity)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.08)))
+                } else {
+                    EventCard(model: model).frame(maxWidth: model.track == nil ? .infinity : 150)
+                    if let track = model.track { SongCard(model: model, track: track) }
+                }
             }
             .frame(height: 74)
 
@@ -124,6 +143,8 @@ struct OpenPanel: View {
                 case .speed: SpeedPage(model: model)
                 case .focus: FocusPage(model: model)
                 case .settings: SettingsPage(model: model)
+                case .events: EventList(model: model)
+                case .blocked: BlockedPage(model: model)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -307,21 +328,25 @@ struct Bar: View {
     }
 }
 
-/// The next meeting, or what stands in the way of showing it.
-struct MeetingCard: View {
+/// The next event, or what stands in the way of showing it. Opens the list.
+struct EventCard: View {
     var model: AppModel
 
     var body: some View {
-        if let m = model.meeting {
-            let wait = m.countdown(now: model.now)
-            card(wait == "now" ? "Now" : "In \(wait)", m.title) {
-                if let url = m.joinURL { Pill("Join", isOn: true) { model.join(url) } }
+        if let event = model.event {
+            let wait = event.countdown(now: model.now)
+            let when = event.isAllDay ? (event.start <= model.now ? "Today" : "Tomorrow") : wait == "now" ? "Now" : "In \(wait)"
+            card(when, event.title) {
+                if let url = event.joinURL { Pill("Join", isOn: true) { model.join(url) } }
             }
+            .onTapGesture { model.page = .events }
+            .accessibilityAddTraits(.isButton)
+            .help("Show today and tomorrow")
         } else if model.calendarAccess == .allowed {
-            card("Calendar", "Nothing in the next 12 hours") {}
+            card("Calendar", "Nothing today or tomorrow") {}
         } else {
             Button { model.askForCalendar() } label: {
-                card("Calendar", model.calendarAccess == .notAsked ? "Show my next meeting" : "Access is off. Open Settings") {}
+                card("Calendar", model.calendarAccess == .notAsked ? "Show my events" : "Access is off. Open Settings") {}
             }
         }
     }
@@ -329,7 +354,7 @@ struct MeetingCard: View {
     private func card(_ top: String, _ text: String, @ViewBuilder _ trailing: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Image(systemName: "calendar").foregroundStyle(.orange)
+                Image(systemName: "calendar").foregroundStyle(model.event?.tint ?? .orange)
                 Text(top).font(.system(size: 11)).foregroundStyle(.white.opacity(0.65)).monospacedDigit()
                 Spacer(minLength: 0)
                 trailing()
@@ -341,6 +366,100 @@ struct MeetingCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.08)))
         .contentShape(Rectangle())
+    }
+}
+
+extension CalendarEvent {
+    var tint: Color { Color(red: color[0], green: color[1], blue: color[2]) }
+}
+
+struct EventList: View {
+    var model: AppModel
+
+    var body: some View {
+        let today = CalendarEvent.list(from: model.events, tomorrow: false, now: model.now)
+        let tomorrow = CalendarEvent.list(from: model.events, tomorrow: true, now: model.now)
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 4) {
+                day("Today", today)
+                day("Tomorrow", tomorrow)
+            }
+        }
+    }
+
+    @ViewBuilder private func day(_ name: String, _ events: [CalendarEvent]) -> some View {
+        if !events.isEmpty { Text(name).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 4) }
+        ForEach(events) { event in
+            HStack(spacing: 8) {
+                Capsule().fill(event.tint).frame(width: 3, height: 16)
+                Text(event.isAllDay ? "All day" : event.start.formatted(date: .omitted, time: .shortened))
+                    .monospacedDigit().foregroundStyle(.white.opacity(0.65)).frame(width: 64, alignment: .leading)
+                Text(event.title).lineLimit(1).help(event.title)
+                Spacer(minLength: 0)
+                if let url = event.joinURL { Pill("Join") { model.join(url) } }
+            }
+            .padding(.horizontal, 8).frame(height: 27)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.white.opacity(0.06)))
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// A notification that hangs from the notch.
+struct BannerView: View {
+    var model: AppModel
+    var banner: Banner
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: banner.symbol).font(.system(size: 17)).foregroundStyle(.orange).frame(width: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(banner.title).font(.system(size: 13, weight: .semibold)).lineLimit(1).help(banner.title)
+                Text(banner.detail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(banner.actions, id: \.name) { action in
+                Pill(action.name, isOn: action.isMain) { model.finish(banner, with: action.run) }.fixedSize()
+            }
+            if banner.actions.isEmpty { RemoveButton { model.finish(banner) } }
+        }
+        .buttonStyle(PressStyle())
+        .font(.system(size: 12))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+    }
+}
+
+/// Runs around the outside of the closed notch and shrinks towards its middle
+/// as the event comes closer. The notch itself has no pixels to draw on.
+struct CountdownLine: View {
+    var start: Date
+    var notch: CGSize
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { time in
+            let left = min(max(0, start.timeIntervalSince(time.date) / EventAlerts.lead), 1)
+            Edge().trim(from: 0.5 - left / 2, to: 0.5 + left / 2)
+                .stroke(.orange, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .frame(width: notch.width, height: notch.height)
+                .animation(.linear(duration: 1), value: left)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    struct Edge: Shape {
+        func path(in r: CGRect) -> Path {
+            let o = r.insetBy(dx: -3, dy: -3), corner: CGFloat = 12
+            var p = Path()
+            p.move(to: CGPoint(x: o.minX, y: r.minY))
+            p.addLine(to: CGPoint(x: o.minX, y: o.maxY - corner))
+            p.addQuadCurve(to: CGPoint(x: o.minX + corner, y: o.maxY), control: CGPoint(x: o.minX, y: o.maxY))
+            p.addLine(to: CGPoint(x: o.maxX - corner, y: o.maxY))
+            p.addQuadCurve(to: CGPoint(x: o.maxX, y: o.maxY - corner), control: CGPoint(x: o.maxX, y: o.maxY))
+            p.addLine(to: CGPoint(x: o.maxX, y: r.minY))
+            return p
+        }
     }
 }
 
@@ -507,6 +626,9 @@ struct FocusPage: View {
             } else {
                 Text("Focus for how many minutes?").foregroundStyle(.secondary)
                 HStack { ForEach([5, 15, 25, 50], id: \.self) { m in Pill("\(m)") { model.startFocus(minutes: m) } } }
+                Button { model.page = .blocked } label: {
+                    Text("Blocks \(model.blockList.filter(\.isOn).count) sites and apps  ›").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -517,20 +639,57 @@ struct SettingsPage: View {
     var model: AppModel
 
     var body: some View {
-        VStack(spacing: 6) {
-            row("Start at login") {
-                Pill(model.startsAtLogin ? "On" : "Off", isOn: model.startsAtLogin) { model.setStartsAtLogin(!model.startsAtLogin) }
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 6) {
+                row("Start at login") {
+                    Pill(model.startsAtLogin ? "On" : "Off", isOn: model.startsAtLogin) { model.setStartsAtLogin(!model.startsAtLogin) }
+                }
+                row("Look up album art online") {
+                    Pill(model.findsCovers ? "On" : "Off", isOn: model.findsCovers) { model.findsCovers.toggle() }
+                }
+                row("Blocked while focusing") { Pill("Edit") { model.page = .blocked } }
+                if FirefoxLink.isInstalled { row("Block in Firefox too") { Pill("Set up") { FirefoxLink.setUp() } } }
+                row("Block on my Android phone too") { Pill(model.phoneAddress == nil ? "Set up" : "On", isOn: model.phoneAddress != nil) { model.askForPhone() } }
+                if !Signing.isLasting { row("Keep permissions after updates") { Pill("Set up") { Signing.explain(mayRefuse: false) } } }
+                row("Open from the keyboard") { Text("⌃⌥T").foregroundStyle(.secondary) }
+                row("Taand") { Pill("Quit") { NSApplication.shared.terminate(nil) } }
             }
-            row("Look up album art online") {
-                Pill(model.findsCovers ? "On" : "Off", isOn: model.findsCovers) { model.findsCovers.toggle() }
-            }
-            row("Open from the keyboard") { Text("⌃⌥T").foregroundStyle(.secondary) }
-            row("Taand") { Pill("Quit") { NSApplication.shared.terminate(nil) } }
         }
     }
 
     private func row(_ title: String, @ViewBuilder _ control: () -> some View) -> some View {
         HStack { Text(title); Spacer(); control() }.frame(height: 25).padding(.horizontal, 4)
+    }
+}
+
+/// The sites and apps kept away while the focus timer runs.
+struct BlockedPage: View {
+    var model: AppModel
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 4) {
+                HStack {
+                    Text("Blocked while focusing").foregroundStyle(.secondary)
+                    Spacer()
+                    Pill("Add site") { model.addBlockedSite() }
+                    Pill("Add app") { model.addBlockedApp() }
+                }
+                .frame(height: 26)
+                ForEach(model.blockList) { entry in
+                    HStack(spacing: 8) {
+                        Text(entry.name).lineLimit(1)
+                        Text(entry.hosts.isEmpty ? "App" : entry.apps.isEmpty ? "Site" : "Site and app").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Spacer()
+                        Pill(entry.isOn ? "On" : "Off", isOn: entry.isOn) { model.toggleBlocked(entry) }
+                        RemoveButton { model.blockList.removeAll { $0.id == entry.id } }
+                    }
+                    .padding(.horizontal, 8).frame(height: 29)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.white.opacity(0.06)))
+                }
+                if model.blockList != Blocked.standard { Pill("Put the first list back") { model.restoreBlockList() } }
+            }
+        }
     }
 }
 
